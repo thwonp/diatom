@@ -111,6 +111,12 @@ static pass     g_ovp, g_fillp;   /* overlay and solid fill, both blended */
 static int      g_fill_color;
 static unsigned g_ov_tex;
 static int      g_ov_w, g_ov_h;
+/* HW render (plorpos-0spp.1): a core's frame comes in through this FBO on
+ * g_src, by a GLES3 blit; both loaded only when a core asks. */
+static void   *(*g_getproc)(const char *name);
+static unsigned g_src_fbo;
+static void   (*p_glBlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned);
+static void   (*p_glBindVertexArray)(unsigned);
 
 static const char COPY_SRC[] =
 	"#if defined(VERTEX)\n"
@@ -313,6 +319,7 @@ bool gkdgl_init_with(void *(*getproc)(const char *name))
 		fprintf(stderr, "gkdgl: no %s\n", #name); return false; }
 	GKDGL_FUNCS(X)
 #undef X
+	g_getproc = getproc;
 
 	ext = (const char *)p_glGetString(GL_EXTENSIONS);
 	g_bgra = ext && strstr(ext, "GL_EXT_texture_format_BGRA8888");
@@ -353,6 +360,8 @@ void gkdgl_shutdown(void)
 	memset(&g_fillp, 0, sizeof g_fillp);
 	g_ov_tex = 0;
 	if (g_src) p_glDeleteTextures(1, &g_src);
+	if (g_src_fbo) p_glDeleteFramebuffers(1, &g_src_fbo);
+	g_src_fbo = 0;
 	if (g_vbo) p_glDeleteBuffers(1, &g_vbo);
 	free(g_swiz);
 	memset(&g_copy, 0, sizeof g_copy);
@@ -461,6 +470,61 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 		p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, efmt, type, pix);
 	}
 	p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
+/* What a HW-render core may have left set, put back to what the passes here
+ * assume: their quad, no tests, no blend, no VAO of the core's. */
+static void reset_state(void)
+{
+	if (p_glBindVertexArray) p_glBindVertexArray(0);
+	p_glDisable(GL_SCISSOR_TEST);
+	p_glDisable(GL_DEPTH_TEST);
+	p_glDisable(GL_STENCIL_TEST);
+	p_glDisable(GL_BLEND);
+	p_glDisable(GL_CULL_FACE);
+	p_glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+	p_glVertexAttribPointer(A_VERTEX, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+	p_glVertexAttribPointer(A_TEXCOORD, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+	                        (void *)(2 * sizeof(float)));
+	p_glEnableVertexAttribArray(A_VERTEX);
+	p_glEnableVertexAttribArray(A_TEXCOORD);
+	p_glVertexAttrib4f(A_COLOR, 1, 1, 1, 1);
+	p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left)
+{
+	if (!p_glBlitFramebuffer) {
+		p_glBlitFramebuffer = (void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned))
+		                      g_getproc("glBlitFramebuffer");
+		p_glBindVertexArray = (void (*)(unsigned))g_getproc("glBindVertexArray");
+		if (!p_glBlitFramebuffer) { fprintf(stderr, "gkdgl: no glBlitFramebuffer\n"); return false; }
+	}
+	reset_state();
+	if (!g_src_fbo || w != g_src_w || h != g_src_h || (int)g_src_fmt != -1) {
+		p_glActiveTexture(GL_TEXTURE0);
+		p_glBindTexture(GL_TEXTURE_2D, g_src);
+		p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		if (!g_src_fbo) p_glGenFramebuffers(1, &g_src_fbo);
+		p_glBindFramebuffer(GL_FRAMEBUFFER, g_src_fbo);
+		p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_src, 0);
+		if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+			p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			return false;
+		}
+		g_src_w = w; g_src_h = h;
+		g_src_fmt = (diatom_pixfmt)-1;      /* the next upload specifies it again */
+	}
+	/* Every texture here is top row first (see run): a core drawing with GL's
+	 * bottom-left origin is turned over on the way in. */
+	p_glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, fbo);
+	p_glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, g_src_fbo);
+	p_glBlitFramebuffer(0, 0, w, h, 0, bottom_left ? h : 0, w, bottom_left ? 0 : h,
+	                    GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	return true;
 }
 
 /* An offscreen target of w x h for this pass, made or remade as needed. */

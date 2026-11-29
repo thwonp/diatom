@@ -40,6 +40,10 @@ void gkdgl_set_rot90(bool on);
 bool gkdgl_set_chain(const gkdgl_pass *p, int n, bool final_linear,
                      char *err, size_t errcap);
 
+/* A HW-render core's frame (plorpos-0spp.1): w x h of `fbo`, copied onto
+ * the frame texture as an upload would leave it, for gkdgl_draw. GLES 3. */
+bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left);
+
 /* The frame, as the core left it. */
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt);
 

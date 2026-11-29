@@ -450,6 +450,14 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 	}
 	c->content = data;
 	c->game_loaded = true;
+	/* A GLES core's context, before anything can render or load a state. */
+	if (!diatom_env_hw_start(c)) {
+		c->unload_game();
+		c->game_loaded = false;
+		free(c->content);
+		c->content = NULL;
+		return false;
+	}
 	if (c->has_disk) {
 		fprintf(stderr, "diatom: disk: interface v%d, %u images, on %u\n",
 		        c->disk_ext ? 1 : 0, c->disk.get_num_images(),
@@ -495,6 +503,7 @@ void diatom_core_stop(diatom_core *c)
 		c->unload_game();
 		c->game_loaded = false;
 	}
+	diatom_env_hw_stop();
 	free(c->content);
 	c->content = NULL;
 }

@@ -130,6 +130,25 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
                          diatom_pixfmt fmt, diatom_rect dst,
                          diatom_filter filter);
 
+/* HW render (plorpos-0spp.1): a core drawing with GLES into a framebuffer
+ * the port gives it. Ports without it keep the weak defaults in env.c, which
+ * say no, and such a core is refused at SET_HW_RENDER as before.
+ *   supported  whether SET_HW_RENDER for GLES 2/3 can be taken
+ *   up         the context current and an FBO of w x h (the core's maximum),
+ *              with depth and stencil if asked; false: no HW render
+ *   fbo        the FBO the core draws into (get_current_framebuffer)
+ *   proc       a GL entry point (get_proc_address)
+ *   frame      w x h of what the core drew, onto the frame present shows;
+ *              then present is called with src DIATOM_HW_FRAME
+ *   down       the FBO gone, the context left to the port */
+#define DIATOM_HW_FRAME ((const void *)1)
+bool      diatom_port_hw_supported(void);
+bool      diatom_port_hw_up(int w, int h, bool depth, bool stencil);
+uintptr_t diatom_port_hw_fbo(void);
+void     *diatom_port_hw_proc(const char *name);
+void      diatom_port_hw_frame(int w, int h, bool bottom_left);
+void      diatom_port_hw_down(void);
+
 #ifdef DIATOM_PORT_PACED
 /* For a panel slower than the core (the H700's ~59.6 Hz). The host asks for
  * pacing only for a core faster than the panel's refresh, and not while

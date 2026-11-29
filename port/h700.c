@@ -869,6 +869,9 @@ static void (*g_glUseProgram)(unsigned);
 static void (*g_glDrawArrays)(unsigned, int, int);
 static void (*g_glViewport)(int, int, int, int);
 static void (*g_glBindFramebuffer)(unsigned, unsigned);
+/* HW render (plorpos-0spp.1): the core's FBO, in the shader window's context. */
+static bool     g_hw_on;
+static unsigned g_hw_fbo, g_hw_tex, g_hw_rb;
 
 /* Whichever page the window left on glass becomes our front: the window pans
  * fb0 itself, in its own pages 0 and 1 (glswitch's layer log), and present and
@@ -1085,9 +1088,15 @@ static void shader_reconcile(void)
 	g_sh_dirty = false;
 	if (chain_is_drawn()) return;
 	if (g_sh_n == 0) {
-		if (g_win) {
+		/* A HW-render core keeps the window: None draws its frame plain. */
+		if (g_win && !g_hw_on) {
 			gl_down();
 			diatom_port_log(DIATOM_LOG_INFO, "shader: None, GL window down");
+		} else if (g_win && g_drawn_n) {
+			char err[64];
+
+			gkdgl_set_chain(NULL, 0, false, err, sizeof err);
+			g_drawn_n = 0;
 		}
 		return;
 	}
@@ -1145,7 +1154,7 @@ static void gl_osd(void)
 static void gl_present(const void *src, int w, int h, size_t pitch,
                        diatom_pixfmt fmt, diatom_rect dst)
 {
-	gkdgl_upload(src, w, h, pitch, fmt);
+	if (src != DIATOM_HW_FRAME) gkdgl_upload(src, w, h, pitch, fmt);   /* HW: hw_frame put it there */
 	g_gl_dst = dst;
 	gkdgl_draw(g_gl_w, g_gl_h, dst, false);
 	if (g_ov && diatom_port_now_us() < g_ov_until) {
@@ -1164,6 +1173,86 @@ static void gl_present(const void *src, int w, int h, size_t pitch,
 	pthread_mutex_lock(&g_flip_mx);
 	g_presented = true;
 	pthread_mutex_unlock(&g_flip_mx);
+}
+
+/* ---- HW render (plorpos-0spp.1) ---- */
+
+bool diatom_port_hw_supported(void) { return true; }
+
+void *diatom_port_hw_proc(const char *name) { return SDL_GL_GetProcAddress(name); }
+
+uintptr_t diatom_port_hw_fbo(void) { return g_hw_fbo; }
+
+void diatom_port_hw_down(void)
+{
+	void (*del_fb)(int, const unsigned *) = (void (*)(int, const unsigned *))SDL_GL_GetProcAddress("glDeleteFramebuffers");
+	void (*del_tex)(int, const unsigned *) = (void (*)(int, const unsigned *))SDL_GL_GetProcAddress("glDeleteTextures");
+	void (*del_rb)(int, const unsigned *) = (void (*)(int, const unsigned *))SDL_GL_GetProcAddress("glDeleteRenderbuffers");
+
+	if (!g_hw_on) return;
+	if (g_win) {
+		if (g_hw_fbo && del_fb) del_fb(1, &g_hw_fbo);
+		if (g_hw_tex && del_tex) del_tex(1, &g_hw_tex);
+		if (g_hw_rb && del_rb) del_rb(1, &g_hw_rb);
+	}
+	g_hw_fbo = g_hw_tex = g_hw_rb = 0;
+	g_hw_on = false;
+	/* The window goes as None would take it; a shader set keeps it. */
+	g_sh_dirty = true;
+	diatom_port_log(DIATOM_LOG_INFO, "hw: down");
+}
+
+bool diatom_port_hw_up(int w, int h, bool depth, bool stencil)
+{
+#define GLP(type, name) __typeof__(type) f_##name = (__typeof__(type))SDL_GL_GetProcAddress(#name)
+	char msg[128];
+
+	if (g_hw_on) diatom_port_hw_down();
+	if (!g_win && !gl_up()) return false;
+	{
+		GLP(void (*)(int, unsigned *), glGenTextures);
+		GLP(void (*)(unsigned, unsigned), glBindTexture);
+		GLP(void (*)(unsigned, unsigned, int), glTexParameteri);
+		GLP(void (*)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *), glTexImage2D);
+		GLP(void (*)(int, unsigned *), glGenFramebuffers);
+		GLP(void (*)(unsigned, unsigned, unsigned, unsigned, int), glFramebufferTexture2D);
+		GLP(void (*)(int, unsigned *), glGenRenderbuffers);
+		GLP(void (*)(unsigned, unsigned), glBindRenderbuffer);
+		GLP(void (*)(unsigned, unsigned, int, int), glRenderbufferStorage);
+		GLP(void (*)(unsigned, unsigned, unsigned, unsigned), glFramebufferRenderbuffer);
+		GLP(unsigned (*)(unsigned), glCheckFramebufferStatus);
+		unsigned st;
+
+		if (!f_glGenTextures || !f_glGenFramebuffers || !f_glGenRenderbuffers || !g_glBindFramebuffer) return false;
+		f_glGenTextures(1, &g_hw_tex);
+		f_glBindTexture(0x0DE1 /* TEXTURE_2D */, g_hw_tex);
+		f_glTexParameteri(0x0DE1, 0x2801 /* MIN_FILTER */, 0x2601 /* LINEAR */);
+		f_glTexParameteri(0x0DE1, 0x2800 /* MAG_FILTER */, 0x2601);
+		f_glTexImage2D(0x0DE1, 0, 0x1908 /* RGBA */, w, h, 0, 0x1908, 0x1401 /* UNSIGNED_BYTE */, NULL);
+		f_glGenFramebuffers(1, &g_hw_fbo);
+		g_glBindFramebuffer(0x8D40 /* FRAMEBUFFER */, g_hw_fbo);
+		f_glFramebufferTexture2D(0x8D40, 0x8CE0 /* COLOR_ATTACHMENT0 */, 0x0DE1, g_hw_tex, 0);
+		if (depth || stencil) {
+			f_glGenRenderbuffers(1, &g_hw_rb);
+			f_glBindRenderbuffer(0x8D41 /* RENDERBUFFER */, g_hw_rb);
+			f_glRenderbufferStorage(0x8D41, 0x88F0 /* DEPTH24_STENCIL8 */, w, h);
+			f_glFramebufferRenderbuffer(0x8D40, 0x821A /* DEPTH_STENCIL_ATTACHMENT */, 0x8D41, g_hw_rb);
+		}
+		st = f_glCheckFramebufferStatus(0x8D40);
+		g_glBindFramebuffer(0x8D40, 0);
+		g_hw_on = true;
+		snprintf(msg, sizeof msg, "hw: GLES FBO %dx%d%s%s, %s", w, h, depth ? " depth" : "",
+		         stencil ? " stencil" : "", st == 0x8CD5 ? "complete" : "INCOMPLETE");
+		diatom_port_log(st == 0x8CD5 ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, msg);
+		if (st != 0x8CD5) { diatom_port_hw_down(); return false; }
+	}
+	return true;
+#undef GLP
+}
+
+void diatom_port_hw_frame(int w, int h, bool bottom_left)
+{
+	if (g_hw_on && g_win) gkdgl_from_fbo(g_hw_fbo, w, h, bottom_left);
 }
 
 void diatom_port_present_stop(diatom_park park_mode)
@@ -2211,6 +2300,11 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	}
 
 	if (g_sh_dirty) shader_reconcile();
+	if (src == DIATOM_HW_FRAME) {               /* plorpos-0spp.1: no fbdev maps */
+		if (g_win && (!g_gl_unpaced || diatom_port_now_us() - g_gl_swapped >= GL_SKIP_US))
+			gl_present(src, w, h, pitch, fmt, dst);
+		return;
+	}
 
 	rect_changed = !g_map_valid || memcmp(&dst, &g_map_dst, sizeof dst) != 0;
 

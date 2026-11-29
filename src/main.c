@@ -512,6 +512,27 @@ void diatom_on_video(const void *data, unsigned w, unsigned h, size_t pitch)
 	size_t need;
 
 	if (!data) return;          /* dupe: keep the previous frame */
+	if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+		/* A GLES core's frame (plorpos-0spp.1): onto the present texture now,
+		 * before the next retro_run draws over it. g_frame is kept a black
+		 * image of the size, for whatever reads it (a grab, a thumbnail). */
+		const size_t bpp = g_policy.pixfmt == DIATOM_PIX_RGB565 ? 2 : 4;
+
+		diatom_port_hw_frame((int)w, (int)h, diatom_env_hw_bottom_left());
+		need = (size_t)w * bpp * h;
+		if (need > g_frame_cap) {
+			void *p = calloc(1, need);
+			if (!p) return;
+			free(g_frame);
+			g_frame = p;
+			g_frame_cap = need;
+		}
+		g_frame_w = (int)w;
+		g_frame_h = (int)h;
+		g_frame_pitch = (size_t)w * bpp;
+		g_frame_fresh = true;
+		return;
+	}
 	need = pitch * h;
 	if (need > g_frame_cap) {
 		void *p = realloc(g_frame, need);
@@ -855,6 +876,7 @@ static void present_frame(bool fresh)
 			}
 		}
 	}
+	if (src && diatom_env_hw_live()) src = (uint8_t *)DIATOM_HW_FRAME;   /* plorpos-0spp.1 */
 	diatom_port_present(src, g_frame_w, h, g_frame_pitch, g_policy.pixfmt, g_dst, g_filter);
 }
 static void apply_display(int mode, diatom_filter filter)

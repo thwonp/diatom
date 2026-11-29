@@ -275,6 +275,59 @@ static int RETRO_CALLCONV mic_read(retro_microphone_t *m, int16_t *samples, size
 	return (int)got;
 }
 
+/* ---- HW render (plorpos-0spp.1) -------------------------------------------
+ * A GLES core (armN64's GL renderer, PPSSPP, Flycast) draws into an FBO the
+ * port makes, in the port's own GL window, and the frame goes on as a
+ * texture - no readback. Ports without it say no here and the core is
+ * refused, as before. */
+__attribute__((weak)) bool      diatom_port_hw_supported(void) { return false; }
+__attribute__((weak)) bool      diatom_port_hw_up(int w, int h, bool d, bool s) { (void)w; (void)h; (void)d; (void)s; return false; }
+__attribute__((weak)) uintptr_t diatom_port_hw_fbo(void) { return 0; }
+__attribute__((weak)) void     *diatom_port_hw_proc(const char *name) { (void)name; return NULL; }
+__attribute__((weak)) void      diatom_port_hw_frame(int w, int h, bool bl) { (void)w; (void)h; (void)bl; }
+__attribute__((weak)) void      diatom_port_hw_down(void) { }
+
+static struct retro_hw_render_callback g_hw;
+static bool g_hw_asked, g_hw_live;
+
+static uintptr_t hw_get_fb(void) { return diatom_port_hw_fbo(); }
+static retro_proc_address_t hw_get_proc(const char *sym) { return (retro_proc_address_t)diatom_port_hw_proc(sym); }
+
+bool diatom_env_hw_live(void) { return g_hw_live; }
+bool diatom_env_hw_bottom_left(void) { return g_hw.bottom_left_origin; }
+
+/* After retro_load_game: the context the core asked for, then its reset. */
+bool diatom_env_hw_start(diatom_core *c)
+{
+	struct retro_system_av_info av;
+	int w, h;
+
+	if (!g_hw_asked) return true;
+	memset(&av, 0, sizeof av);
+	c->get_system_av_info(&av);
+	w = (int)(av.geometry.max_width ? av.geometry.max_width : av.geometry.base_width);
+	h = (int)(av.geometry.max_height ? av.geometry.max_height : av.geometry.base_height);
+	if (w > 2048) w = 2048;
+	if (h > 2048) h = 2048;
+	if (w <= 0 || h <= 0 || !diatom_port_hw_up(w, h, g_hw.depth, g_hw.stencil)) {
+		fprintf(stderr, "diatom: hw: no GLES context for the core\n");
+		return false;
+	}
+	g_hw_live = true;
+	fprintf(stderr, "diatom: hw: context %d v%u.%u, FBO %dx%d, %s origin\n", (int)g_hw.context_type,
+	        g_hw.version_major, g_hw.version_minor, w, h, g_hw.bottom_left_origin ? "bottom-left" : "top-left");
+	if (g_hw.context_reset) g_hw.context_reset();
+	return true;
+}
+
+/* After retro_unload_game, as RetroArch's video driver goes after it. */
+void diatom_env_hw_stop(void)
+{
+	if (g_hw_live && g_hw.context_destroy) g_hw.context_destroy();
+	if (g_hw_live) diatom_port_hw_down();
+	g_hw_live = g_hw_asked = false;
+}
+
 static bool env_cb(unsigned cmd, void *data)
 {
 	/* RETRO_ENVIRONMENT_PRIVATE and up is a core's own contract with its own frontend (PokeDaisy's PD_ENV_*): never
@@ -284,6 +337,31 @@ static bool env_cb(unsigned cmd, void *data)
 	if (cmd & RETRO_ENVIRONMENT_PRIVATE)
 		return false;
 	switch (MASK(cmd)) {
+
+	case MASK(RETRO_ENVIRONMENT_SET_HW_RENDER): {
+		struct retro_hw_render_callback *cb = data;
+
+		if (!cb || !diatom_port_hw_supported()) return false;
+		if (cb->context_type != RETRO_HW_CONTEXT_OPENGLES2 &&
+		    cb->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
+		    cb->context_type != RETRO_HW_CONTEXT_OPENGLES_VERSION) {
+			fprintf(stderr, "diatom: hw: context %d refused (GLES only)\n", (int)cb->context_type);
+			return false;
+		}
+		/* GLES 3.0 is what the Mali window is; a core asking for more is told no. */
+		if (cb->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION &&
+		    (cb->version_major > 3 || (cb->version_major == 3 && cb->version_minor > 2)))
+			return false;
+		cb->get_current_framebuffer = hw_get_fb;
+		cb->get_proc_address = hw_get_proc;
+		g_hw = *cb;
+		g_hw_asked = true;
+		return true;
+	}
+	case MASK(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER):
+		if (!diatom_port_hw_supported()) return false;
+		*(unsigned *)data = RETRO_HW_CONTEXT_OPENGLES3;
+		return true;
 
 	/* ---- video ---------------------------------------------------------- */
 	case MASK(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT): {
@@ -1030,6 +1108,7 @@ static void cb_audio_sample(int16_t l, int16_t r)
  * first. Nothing about it is rare once you know to do that. */
 void diatom_env_pixfmt_begin(void)
 {
+	g_hw_asked = false;              /* each load asks again (plorpos-0spp.1) */
 	if (!g_policy) return;
 	/* Back to the default rather than left on the last game's answer, so a
 	 * core that has never declared one gets something documented instead of
