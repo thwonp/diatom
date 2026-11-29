@@ -1177,6 +1177,63 @@ static void gl_present(const void *src, int w, int h, size_t pitch,
 
 /* ---- HW render (plorpos-0spp.1) ---- */
 
+/* The Mali's devfreq governor is simple_ondemand and, measured on the RG SP (PPSSPP, God of War combat), it never
+ * left the lowest step (420 MHz); pinning the floor to the top step (648 MHz) took 28.25 -> 32.09 fps. A software core
+ * leaves the GPU idle and gains nothing, so only a core that was given a hardware context pays for the clock
+ * (plorpos-0spp.9). The floor to give back is also kept in a tmpfs file, so a presenter that dies mid-game (killed,
+ * crashed) cannot strand the GPU at full clock: the next one to start puts it back (as brick.c does for the CPU). */
+#define GPU_MIN_PATH  "/sys/class/devfreq/gpu/min_freq"
+#define GPU_FREQ_PATH "/sys/class/devfreq/gpu/available_frequencies"
+#define GPU_KEEP      "/tmp/diatom.gpumin"
+static bool g_gpu_pinned;
+
+static void gpu_write(const char *path, const char *val)
+{
+	FILE *f = fopen(path, "w");
+
+	if (f) { fputs(val, f); fclose(f); }
+}
+
+static void gpu_recover(void)
+{
+	char v[32] = "";
+	FILE *f = fopen(GPU_KEEP, "r");
+
+	if (!f) return;
+	if (fgets(v, sizeof v, f)) v[strcspn(v, "\n")] = '\0';
+	fclose(f);
+	unlink(GPU_KEEP);
+	if (v[0]) gpu_write(GPU_MIN_PATH, v);
+}
+
+static void gpu_pin(bool on)
+{
+	char freqs[256], cur[32] = "0";
+	unsigned long top = 0, v;
+	char *p = freqs;
+	FILE *f;
+
+	if (!on) {
+		if (g_gpu_pinned) { gpu_recover(); g_gpu_pinned = false; }
+		return;
+	}
+	if (g_gpu_pinned) return;
+	if (!(f = fopen(GPU_FREQ_PATH, "r"))) return;
+	freqs[fread(freqs, 1, sizeof freqs - 1, f)] = '\0';
+	fclose(f);
+	while ((v = strtoul(p, &p, 10)) > 0) if (v > top) top = v;
+	if (!top) return;
+	if ((f = fopen(GPU_MIN_PATH, "r"))) {
+		if (fgets(cur, sizeof cur, f)) cur[strcspn(cur, "\n")] = '\0';
+		fclose(f);
+	}
+	if ((f = fopen(GPU_KEEP, "w"))) { fputs(cur, f); fclose(f); }
+	snprintf(cur, sizeof cur, "%lu", top);
+	gpu_write(GPU_MIN_PATH, cur);
+	g_gpu_pinned = true;
+	diatom_port_log(DIATOM_LOG_INFO, "hw: GPU clock pinned to the top step");
+}
+
 bool diatom_port_hw_supported(void) { return true; }
 
 void *diatom_port_hw_proc(const char *name) { return SDL_GL_GetProcAddress(name); }
@@ -1197,6 +1254,7 @@ void diatom_port_hw_down(void)
 	}
 	g_hw_fbo = g_hw_tex = g_hw_rb = 0;
 	g_hw_on = false;
+	gpu_pin(false);
 	/* The window goes as None would take it; a shader set keeps it. */
 	g_sh_dirty = true;
 	diatom_port_log(DIATOM_LOG_INFO, "hw: down");
@@ -1245,6 +1303,7 @@ bool diatom_port_hw_up(int w, int h, bool depth, bool stencil)
 		         stencil ? " stencil" : "", st == 0x8CD5 ? "complete" : "INCOMPLETE");
 		diatom_port_log(st == 0x8CD5 ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, msg);
 		if (st != 0x8CD5) { diatom_port_hw_down(); return false; }
+			gpu_pin(true);
 	}
 	return true;
 #undef GLP
@@ -1713,6 +1772,7 @@ void diatom_port_audio_get(char *out, size_t cap)
 
 bool diatom_port_init(diatom_port_caps *out)
 {
+	gpu_recover();   /* a previous presenter that died with the GPU pinned */
 
 	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR);
 	g_disp_fd  = open("/dev/disp", O_RDWR);
@@ -1867,6 +1927,7 @@ bool diatom_port_init(diatom_port_caps *out)
 
 void diatom_port_shutdown(void)
 {
+	gpu_pin(false);
 	gl_down();
 	if (g_flip_running) {
 		pthread_mutex_lock(&g_flip_mx);
