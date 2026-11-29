@@ -118,6 +118,11 @@ ifeq ($(PORT),h700)
     $(error h700 sysroot missing: run tools/fetch-h700-sysroot.sh)
   endif
   CFLAGS  += -I$(SYSROOT)/usr/include/SDL2 -D_REENTRANT
+  # TortOS plorpos-0spp.2: a fresh resident after a game that leaves more than
+  # 96 MB anon - a GLES core (the Mali driver's own ~35 MB), armN64, PPSSPP,
+  # Flycast (whose retro_init alone keeps 35 MB). Measured 2026-11-29 on the
+  # RG SP: fresh 39 MB, after PS1 or GBA 68 MB, after a GL game 104 MB.
+  CFLAGS  += -DDIATOM_RECYCLE_ANON_KB=98304
   # Resident cores: 32 on every premapping port (TortOS plorpos-881.6). The
   # cards reached 17 (gambatte + armgba defaults, PokeDaisy GBA/GBC/DS): the
   # 17th was refused, and its games fell back to a one-shot diatom - no
