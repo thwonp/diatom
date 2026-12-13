@@ -31,6 +31,7 @@
 static SDL_Window   *g_window;
 static SDL_Renderer *g_renderer;
 static SDL_Texture  *g_texture;
+static SDL_Texture  *g_backdrop;
 static int           g_tex_w, g_tex_h;
 static Uint32        g_tex_fmt;
 static diatom_filter g_tex_filter;
@@ -146,7 +147,7 @@ bool diatom_port_init(diatom_port_caps *out)
 
 	g_window = SDL_CreateWindow("diatom",
 		SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-		WINDOW_W, WINDOW_H, SDL_WINDOW_SHOWN);
+		getenv("DIATOM_SQUARE") ? 720 : WINDOW_W, WINDOW_H, SDL_WINDOW_SHOWN);
 	if (!g_window) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return false; }
 
 	g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED);
@@ -182,7 +183,7 @@ bool diatom_port_init(diatom_port_caps *out)
 		fprintf(stderr, "audio unavailable (%s); continuing without sound\n",
 		        SDL_GetError());
 
-	out->surface_w          = WINDOW_W;
+	out->surface_w          = getenv("DIATOM_SQUARE") ? 720 : WINDOW_W;
 	out->surface_h          = WINDOW_H;
 	/* `have` is untouched when the open failed, so the rate comes from what
 	 * was asked for: the resampler still needs a target to convert into,
@@ -196,6 +197,7 @@ bool diatom_port_init(diatom_port_caps *out)
 void diatom_port_shutdown(void)
 {
 	if (g_audio)    SDL_CloseAudioDevice(g_audio);
+	if (g_backdrop) SDL_DestroyTexture(g_backdrop);
 	if (g_texture)  SDL_DestroyTexture(g_texture);
 	if (g_renderer) SDL_DestroyRenderer(g_renderer);
 	if (g_window)   SDL_DestroyWindow(g_window);
@@ -254,6 +256,27 @@ bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linea
 
 static SDL_Texture   *g_ov_tex;
 
+bool diatom_port_backdrop(const uint8_t *bgra, int w, int h)
+{
+	SDL_Texture *next;
+	if (!bgra) {
+		if (g_backdrop) SDL_DestroyTexture(g_backdrop);
+		g_backdrop = NULL;
+		return true;
+	}
+	next = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888,
+	                         SDL_TEXTUREACCESS_STATIC, w, h);
+	if (!next) return false;
+	if (SDL_SetTextureBlendMode(next, SDL_BLENDMODE_BLEND) ||
+	    SDL_UpdateTexture(next, NULL, bgra, w * 4)) {
+		SDL_DestroyTexture(next);
+		return false;
+	}
+	if (g_backdrop) SDL_DestroyTexture(g_backdrop);
+	g_backdrop = next;
+	return true;
+}
+
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms)
 {
 	int sw = 0, sh = 0;
@@ -309,6 +332,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 		r.x = dst.x; r.y = dst.y; r.w = dst.w; r.h = dst.h;
 		SDL_RenderCopy(g_renderer, g_texture, NULL, &r);
 	}
+	if (g_backdrop) SDL_RenderCopy(g_renderer, g_backdrop, NULL, NULL);
 	draw_overlay();
 	SDL_RenderPresent(g_renderer);
 }
