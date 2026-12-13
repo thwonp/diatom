@@ -184,6 +184,7 @@ static void parse_line(char *line, diatom_msg *out)
 	else if (!strcmp(field, "SETLEVEL")) out->kind = DIATOM_MSG_SETLEVEL;
 	else if (!strcmp(field, "DISPLAY"))  out->kind = DIATOM_MSG_DISPLAY;
 	else if (!strcmp(field, "SETDISPLAY")) out->kind = DIATOM_MSG_SETDISPLAY;
+	else if (!strcmp(field, "SETBEZEL")) out->kind = DIATOM_MSG_SETBEZEL;
 	else if (!strcmp(field, "OVERLAY"))    out->kind = DIATOM_MSG_OVERLAY;
 	else if (!strcmp(field, "CHEEVOS"))    out->kind = DIATOM_MSG_CHEEVOS;
 	else if (!strcmp(field, "SETCHEEVOS")) out->kind = DIATOM_MSG_SETCHEEVOS;
@@ -229,6 +230,7 @@ static void parse_line(char *line, diatom_msg *out)
 		 * broken. */
 		else if (!strcmp(field, "on")) out->on = (strcmp(v, "1") == 0);
 		else if (!strcmp(field, "core")) snprintf(out->core, sizeof out->core, "%s", v);
+		else if (!strcmp(field, "bezel")) snprintf(out->bezel, sizeof out->bezel, "%s", v);
 		else if (!strcmp(field, "rom"))  snprintf(out->rom,  sizeof out->rom,  "%s", v);
 		/* ADR-0017. A key ADR-0009 did not define, which costs nothing to add
 		 * because unknown keys are ignored: an older Diatom drops it and fails

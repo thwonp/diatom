@@ -680,12 +680,17 @@ Two amendments ADR-0007 makes to the table above:
       Vulkan: ParaLLEl-RDP misses 60 fps even at 1x while GlideN64 does 168-196.
       Options and numbers are in bead plorpos-gkd.15.2; PSX ships on
       pcsx_rearmed's software 2x meanwhile. Trigger: N64, or PSX above 2x.
-- [ ] **[LATER]** Shaders/overlays - **a one-word decision waiting on taste,
-      not on facts.** The facts: UI belongs to the launcher
-      ([ADR-0009](decisions/0009-launcher-protocol.md)); the on-screen overlay
-      built for the mode comparison was deleted the day it stopped earning its
-      place; and the blit work left ~11.3 ms spare per frame on NES, so the
-      headroom exists. Nothing needs it and nothing blocks on it.
+- [x] **[LB]** Persistent decoration pixels are separate from timed notices:
+      [ADR-0050](decisions/0050-keep-persistent-art-separate-from-notices.md).
+- [x] **[LB]** Decorations are dormant outside Aspect:
+      [ADR-0051](decisions/0051-enable-decorations-only-in-aspect-mode.md).
+- [x] **[LB]** Decoration apertures are clear; shaders own screen effects:
+      [ADR-0052](decisions/0052-keep-screen-effects-out-of-decoration-rasters.md).
+- [x] **[LB]** Failed replacement preserves the active image and viewport:
+      [ADR-0053](decisions/0053-replace-bezels-transactionally.md).
+- [ ] **[LATER]** Decoration support on other backends and arbitrary output sizes.
+      Desktop/GLES tests and the Rotate prototype cover the initial paths;
+      other hardware has not been validated.
 
 ---
 
@@ -1744,4 +1749,3 @@ operation never occurs.
       with a staleness guard, because the container silently skipped rebuilds
       twice. A third target arrives with the Miniloong port, which is [NOT
       PLANNED] (§4).
-

@@ -223,6 +223,7 @@ typedef enum {
 	DIATOM_MSG_SETLEVEL,   /* set `lkind` to `index` of `count` positions */
 	DIATOM_MSG_DISPLAY,    /* report the display mode and filter */
 	DIATOM_MSG_SETDISPLAY, /* set them: `dmode`, `dfilter`, `shader`, `sfinal` */
+	DIATOM_MSG_SETBEZEL,   /* persistent raster from path; empty clears */
 	DIATOM_MSG_OVERLAY,    /* composite `path` over the game for `count` ms */
 	DIATOM_MSG_CHEEVOS,    /* report the achievement set and what has fired */
 	DIATOM_MSG_SETCHEEVOS, /* load a set from `path`; empty unloads */
@@ -268,6 +269,7 @@ typedef enum {
 
 typedef struct {
 	diatom_msg_kind kind;
+	char bezel[1024];      /* RUN: prepared persistent raster, empty clears */
 	char core[1024];
 	char rom[1024];
 	char firmware[128];    /* RUN: what this content needs in the system dir */

@@ -30,6 +30,7 @@
 #include "diatom.h"
 #include "hotkeys.h"
 #include "shot.h"
+#include "bezel.h"
 #include "stylus.h"
 #include "rewind.h"
 
@@ -48,9 +49,11 @@ static bool        g_frame_fresh;
 /* --save, and the dir the current RUN named in its place (RUN save=). */
 static const char *g_save_default;
 static char        g_run_save[1024];
+static char        g_bezel_path[1024];
 
 typedef struct diatom_session {
 	const char   *core, *rom, *shot, *state_load, *state_exit;
+	const char   *bezel;
 	const char   *preview;    /* BMP of the frame, written on pause and exit */
 	const char   *exit_preview; /* state_exit's picture: a save hotkey writes it too (TortOS plorpos-rgds.43) */
 	const char   *shots;      /* the screenshot hotkey's folder, plorpos-gkd.86.2 */
@@ -569,6 +572,7 @@ static void usage(void)
 		"              [--firmware <name>]  required in --system, checked first\n"
 		"              [--disc <n>]         multi-disc content: start on image n (0-based)\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
+		"              [--bezel <file.dtbz>]  prepared persistent image and aperture\n"
 		"              [--shots <dir>]     the screenshot hotkey's folder, made if missing\n"
 		"              [--socket <path>]   launcher protocol, ADR-0009\n"
 		"              [--cores <dir>]     map every core there before listening\n"
@@ -831,6 +835,22 @@ static void apply_display(int mode, diatom_filter filter)
 	    && (diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP
 	        || diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM))
 		g_dst = diatom_ds_big_rect(g_caps.surface_w, g_caps.surface_h, g_ds_fill);
+	/* A selected bezel is dormant outside Aspect. Keep the path so returning
+	 * to Aspect restores it, without changing the user's other display modes. */
+	if (diatom_modes[mode].mode != DIATOM_SCALE_ASPECT_FIT) diatom_bezel_clear();
+	else {
+		diatom_rect area;
+		if (g_bezel_path[0] && !diatom_bezel_aperture(&area) &&
+		    !diatom_bezel_load(g_bezel_path, g_caps.surface_w, g_caps.surface_h)) {
+			diatom_port_log(DIATOM_LOG_WARN, "bezel refused; using ordinary display");
+			g_bezel_path[0] = '\0';
+		}
+		if (diatom_bezel_aperture(&area)) {
+			g_dst = diatom_scale_rect(DIATOM_SCALE_ASPECT_FIT, g_base_w, g_base_h,
+			                          g_base_aspect, area.w, area.h);
+			g_dst.x += area.x; g_dst.y += area.y;
+		}
+	}
 	/* Stylus Mode follows the bottom screen being the one shown alone. */
 	sty_screen((diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM
 	            || diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP_FOCUS
@@ -1750,6 +1770,20 @@ static bool state_plane_msg(const diatom_msg *m)
 		apply_display(g_mode, g_filter);
 		return true;
 	case DIATOM_MSG_SETDISPLAY: display_set(m); return true;
+	case DIATOM_MSG_SETBEZEL: {
+		if (m->path[0] && diatom_modes[g_mode].mode != DIATOM_SCALE_ASPECT_FIT) {
+			diatom_proto_send("ERROR\tcode=bad_bezel\tmsg=requires Aspect mode");
+			return true;
+		}
+		if (!diatom_bezel_load(m->path, g_caps.surface_w, g_caps.surface_h)) {
+			diatom_proto_send("ERROR\tcode=bad_bezel\tmsg=bezel refused");
+			return true;
+		}
+		snprintf(g_bezel_path, sizeof g_bezel_path, "%s", m->path);
+		apply_display(g_mode, g_filter);
+		diatom_proto_send("BEZEL\ton=%d", g_bezel_path[0] != 0);
+		return true;
+	}
 	case DIATOM_MSG_OVERLAY:
 		/* Not on the state plane's query/write shape, because there is no
 		 * state to query: it is a thing that happens and then stops. The
@@ -2077,6 +2111,7 @@ static int run_session_inner(const diatom_session *sn)
 	g_base_w      = (int)av.geometry.base_width;
 	g_base_h      = (int)av.geometry.base_height;
 	g_base_aspect = (double)av.geometry.aspect_ratio;
+	snprintf(g_bezel_path, sizeof g_bezel_path, "%s", sn->bezel ? sn->bezel : "");
 	apply_display(sn->mode, sn->filter);
 	locked_at = 0;
 
@@ -2970,8 +3005,12 @@ static int run_session(const diatom_session *sn)
 {
 	int rc;
 
+	diatom_bezel_clear();
+	g_bezel_path[0] = '\0';
 	g_phase = PHASE_LOADING;
 	rc = run_session_inner(sn);
+	diatom_bezel_clear();
+	g_bezel_path[0] = '\0';
 	g_phase = PHASE_IDLE;
 #ifdef __GLIBC__
 	/* Hand the session's freed memory - the rewind ring above all - back to
@@ -2998,7 +3037,7 @@ int main(int argc, char **argv)
 	const char *shots = NULL;
 	const char *preview_path = NULL, *cheevos_path = NULL;
 	const char *sock = getenv("DIATOM_SOCKET");
-	const char *cores_dir = NULL, *shader = NULL;
+	const char *cores_dir = NULL, *shader = NULL, *bezel = NULL;
 	bool list_options = false;
 	diatom_filter start_filter;
 	long limit = 0;
@@ -3013,6 +3052,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot_path = argv[++i];
 		else if (!strcmp(argv[i], "--display") && i + 1 < argc) display = argv[++i];
 		else if (!strcmp(argv[i], "--filter") && i + 1 < argc) filter = argv[++i];
+		else if (!strcmp(argv[i], "--bezel") && i + 1 < argc) bezel = argv[++i];
 		else if (!strcmp(argv[i], "--shader") && i + 1 < argc) shader = argv[++i];
 		else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) state_load = argv[++i];
 		else if (!strcmp(argv[i], "--state-on-exit") && i + 1 < argc) state_exit = argv[++i];
@@ -3178,6 +3218,7 @@ int main(int argc, char **argv)
 			}
 
 			memset(&sn, 0, sizeof sn);
+			sn.bezel    = m.bezel;
 			sn.core     = m.core;
 			sn.rom      = m.rom[0] ? m.rom : NULL;
 			sn.firmware = m.firmware[0] ? m.firmware : NULL;
@@ -3238,7 +3279,7 @@ int main(int argc, char **argv)
 		 * moment a field is added in the middle, and this one has grown
 		 * three times. */
 		diatom_session sn = {
-			.core = core_path, .rom = rom_path, .shot = shot_path,
+			.core = core_path, .rom = rom_path, .shot = shot_path, .bezel = bezel,
 			.state_load = state_load, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
 			.cheevos = cheevos_path, .console = console, .disc = disc,
