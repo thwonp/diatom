@@ -198,21 +198,25 @@ static void audio_release(void)
 }
 
 /* A reopened sink takes ~240 ms to start pulling: PipeWire wakes the
- * suspended node and the codec. Sound written meanwhile overflowed the queue,
- * or, while a wpctl read held the first frame, the picture stood still and
- * the loop counted a resync (TortOS plorpos-4jdi). So the claim queues a
- * little silence and waits for the sink to take it: at a game's start that is
- * the prime, before the clock starts. (Claiming earlier, at the handover, would
- * hide part of the wake behind the core load, but a game that then fails to
- * load would keep the sink, and its sleep current, until the next game.) */
-#define CLAIM_SILENCE   2048       /* frames: two of SDL's periods */
-#define CLAIM_FIRST_US  15000      /* a take sooner than this is SDL's own prefill */
-#define CLAIM_WAIT_MAX  500000     /* us */
-static bool     g_claim_wait;
-static uint64_t g_claim_t0;
-/* Paused, not ended: the Continue takes the sink back while the launcher's
- * menu is still on screen (level_invalidate), so a menu long enough for the
- * sink to suspend does not cost the game's first frame the wake. */
+ * suspended node and the codec. Written meanwhile, the sound overflowed the
+ * queue; waited for, it held the picture (TortOS plorpos-4jdi). So the game
+ * runs from its first frame and, until the sink takes sound, the queue holds
+ * only the newest half buffer (the rate target, so A/V timing is the usual
+ * one once it plays), faded in; what is older is let go and counted apart
+ * from overflow drops. */
+#define WAKE_KEEP      (AUDIO_BUFFER_FRAMES / 2)   /* frames held while the sink wakes */
+#define WAKE_FADE      256                         /* frames of fade-in at the front */
+#define WAKE_SECOND_US 45000   /* a running sink takes again within this (periods are ~21 ms) */
+#define WAKE_MAX_US    600000  /* a sink that never takes: back to plain writes */
+static bool     g_waking;
+static uint64_t g_wake_t0;
+static uint64_t g_wake_took;               /* when a first take was seen; 0 none yet */
+static size_t   g_wake_level;              /* queued frames after the last refill */
+static size_t   g_wake_n;                  /* frames in g_wake_ring */
+static unsigned long long g_wake_dropped;
+static int16_t  g_wake_ring[WAKE_KEEP * 2];
+/* Paused, not ended: a Continue reopens the sink while the launcher's menu is
+ * still on screen (level_invalidate), which hides part of the wake. */
 static bool     g_claim_at_resume;
 
 static void audio_claim(void)
@@ -225,44 +229,77 @@ static void audio_claim(void)
 	if (!audio_open(g_audio_dev[0] ? g_audio_dev : NULL) && g_audio_dev[0] &&
 	    audio_open(NULL))
 		g_audio_dev[0] = '\0';
-	if (g_audio) {
-		static const int16_t silence[CLAIM_SILENCE * 2];
-
-		SDL_QueueAudio(g_audio, silence, sizeof silence);
-		g_claim_wait = true;
-		g_claim_t0 = diatom_port_now_us();   /* from the silence: the open is logged apart */
-	}
+	g_waking = g_audio != 0;
+	g_wake_t0 = diatom_port_now_us();
+	g_wake_level = g_wake_n = 0;
+	g_wake_took = 0;
+	g_wake_dropped = 0;
 	snprintf(msg, sizeof msg, "audio: claimed the sink (%llu us)",
 	         (unsigned long long)(diatom_port_now_us() - t0));
 	diatom_port_log(DIATOM_LOG_INFO, msg);
 }
 
-static void audio_claim_wait(void)
+/* Keep the newest WAKE_KEEP frames of what is written, oldest first. */
+static void wake_keep(const int16_t *frames, size_t n)
 {
-	uint64_t t0 = diatom_port_now_us();
-	char msg[96];
-
-	if (!g_claim_wait) return;
-	g_claim_wait = false;
-	/* SDL takes one period at once from a new stream, before the sink has
-	 * woken (measured: 2048 -> 1024 3 ms after the open, then nothing for
-	 * 240 ms), so only a take some time after the claim counts. What is left
-	 * of the silence goes: it would only add latency. */
-	{
-		Uint32 q0 = (Uint32)CLAIM_SILENCE * AUDIO_FRAME_BYTES, q;
-
-		while (g_audio && (q = SDL_GetQueuedAudioSize(g_audio)) > 0 &&
-		       diatom_port_now_us() - g_claim_t0 < CLAIM_WAIT_MAX) {
-			if (q < q0 && diatom_port_now_us() - g_claim_t0 >= CLAIM_FIRST_US) break;
-			q0 = q;
-			usleep(1000);
-		}
-		if (g_audio) SDL_ClearQueuedAudio(g_audio);
+	if (n >= WAKE_KEEP) {
+		g_wake_dropped += g_wake_n + n - WAKE_KEEP;
+		memcpy(g_wake_ring, frames + (n - WAKE_KEEP) * 2, sizeof g_wake_ring);
+		g_wake_n = WAKE_KEEP;
+		return;
 	}
-	snprintf(msg, sizeof msg, "audio: the sink took sound %llu ms after the open (waited %llu ms)",
-	         (unsigned long long)(diatom_port_now_us() - g_claim_t0) / 1000,
-	         (unsigned long long)(diatom_port_now_us() - t0) / 1000);
-	diatom_port_log(DIATOM_LOG_INFO, msg);
+	if (g_wake_n + n > WAKE_KEEP) {
+		size_t drop = g_wake_n + n - WAKE_KEEP;
+
+		memmove(g_wake_ring, g_wake_ring + drop * 2, (g_wake_n - drop) * 2 * sizeof(int16_t));
+		g_wake_n -= drop;
+		g_wake_dropped += drop;
+	}
+	memcpy(g_wake_ring + g_wake_n * 2, frames, n * 2 * sizeof(int16_t));
+	g_wake_n += n;
+}
+
+/* A write while the sink wakes: true when it was taken here.
+ *
+ * Running = two takes from the queue. SDL takes one period from a new stream
+ * at once, before the sink has woken (measured 3-23 ms after the open, then
+ * nothing for ~240 ms), and taking that for the start overflowed the queue.
+ * So after a first take the writes go straight on, and a second take within
+ * WAKE_SECOND_US says the sink runs; none, and it was the prefill: back to the
+ * held newest half. */
+static bool audio_wake_write(const int16_t *frames, size_t n)
+{
+	static int16_t buf[WAKE_KEEP * 2];
+	uint64_t now = diatom_port_now_us();
+	size_t q = SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES, i;
+	bool took = g_wake_level && q < g_wake_level;
+	char msg[128];
+
+	if ((took && g_wake_took) || now - g_wake_t0 >= WAKE_MAX_US) {
+		g_waking = false;
+		snprintf(msg, sizeof msg, "audio: the sink took sound %llu ms after the open%s; %llu frames let go meanwhile",
+		         (unsigned long long)((g_wake_took ? g_wake_took : now) - g_wake_t0) / 1000,
+		         took ? "" : " (gave up waiting)", g_wake_dropped);
+		diatom_port_log(DIATOM_LOG_INFO, msg);
+		return false;
+	}
+	wake_keep(frames, n);
+	if (took && !g_wake_took) g_wake_took = now;
+	if (g_wake_took && now - g_wake_took < WAKE_SECOND_US) {
+		SDL_QueueAudio(g_audio, frames, (Uint32)(n * AUDIO_FRAME_BYTES));
+		g_wake_level = SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES;
+		return true;
+	}
+	g_wake_took = 0;   /* a lone take: the prefill */
+	memcpy(buf, g_wake_ring, g_wake_n * 2 * sizeof(int16_t));
+	for (i = 0; i < WAKE_FADE && i < g_wake_n; i++) {
+		buf[i * 2]     = (int16_t)(buf[i * 2]     * (int)i / WAKE_FADE);
+		buf[i * 2 + 1] = (int16_t)(buf[i * 2 + 1] * (int)i / WAKE_FADE);
+	}
+	SDL_ClearQueuedAudio(g_audio);
+	SDL_QueueAudio(g_audio, buf, (Uint32)(g_wake_n * AUDIO_FRAME_BYTES));
+	g_wake_level = SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES;
+	return true;
 }
 
 /* ---------- the microphone (TortOS plorpos-3yv.75) ------------------------ */
@@ -841,7 +878,8 @@ size_t diatom_port_audio_write(const int16_t *frames, size_t n)
 	 * nowhere better to go, and retrying it every frame would be a reopen
 	 * storm in place of silence. */
 #if defined(DIATOM_PORT_ROTATE)
-	if (frames && n) { audio_claim(); audio_claim_wait(); }   /* the wait: once per claim */
+	if (frames && n) audio_claim();
+	if (g_waking && g_audio && frames && n && audio_wake_write(frames, n)) return n;
 #endif
 	if (g_audio && g_audio_dev[0] &&
 	    SDL_GetAudioDeviceStatus(g_audio) == SDL_AUDIO_STOPPED) {
@@ -2019,7 +2057,6 @@ void diatom_port_level_invalidate(void)
 	if (g_claim_at_resume) {
 		g_claim_at_resume = false;
 		audio_claim();
-		audio_claim_wait();
 	}
 #endif
 	pthread_mutex_lock(&g_vol_mu);
