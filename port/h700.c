@@ -2881,6 +2881,7 @@ bool diatom_port_take_switcher(void)
 
 /* No DS layouts or touch panel here (TortOS plorpos-3yv.47). */
 void diatom_port_split(bool on, diatom_rect top, diatom_rect bot) { (void)on; (void)top; (void)bot; }
+bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big) { (void)big; (void)small; (void)top_big; return false; }
 bool diatom_port_pointer(int16_t *x, int16_t *y) { (void)x; (void)y; return false; }
 void diatom_port_stylus(bool down) { (void)down; }
 

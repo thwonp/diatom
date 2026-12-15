@@ -796,6 +796,20 @@ static void present_frame(bool fresh)
 	if (g_frame_h == g_frame_w * 3 / 2
 	    && (m == DIATOM_SCALE_DS_TOP_FOCUS || m == DIATOM_SCALE_DS_BOTTOM_FOCUS
 	        || (is_overlay(m) && !g_caps.split))) {
+		/* The port draws the Overlay itself when it can: on the Brick the
+		 * canvas round trip (compose 1024x768, then a 1:1 blit of it) cost
+		 * ~4 ms of the emulation core's frame (TortOS plorpos-me11.8). */
+		if (is_overlay(m)) {
+			diatom_rect big, small;
+
+			diatom_ds_overlay_rects(g_caps.surface_w, g_caps.surface_h, g_ds_fill, &big, &small);
+			if (diatom_port_ds_overlay(big, small, m == DIATOM_SCALE_DS_TOP_OVERLAY)) {
+				if (fresh)
+					sty_stamp((uint8_t *)g_frame + (size_t)(h / 2) * g_frame_pitch, g_frame_pitch, bpp);
+				diatom_port_present(src, g_frame_w, h, g_frame_pitch, g_policy.pixfmt, g_dst, g_filter);
+				return;
+			}
+		}
 		if (fresh) {
 			sty_stamp((uint8_t *)g_frame + (size_t)(h / 2) * g_frame_pitch, g_frame_pitch, bpp);
 			if (is_overlay(m)) compose_overlay(m == DIATOM_SCALE_DS_TOP_OVERLAY, bpp);

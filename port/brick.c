@@ -46,6 +46,9 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>   /* the DS Overlay's mix, inset_row */
+#endif
 
 #include "diatom_port.h"
 #include "gkd_gl.h"
@@ -120,6 +123,15 @@ static int          g_map_src_w = -1, g_map_src_h = -1;
 static diatom_rect  g_map_dst;
 static diatom_filter g_map_filter;
 static bool          g_map_valid;
+static bool          g_map_floor;   /* the host's own nearest, x * src / dst: the DS Overlay's */
+
+/* A DS Overlay drawn here (diatom_port_ds_overlay, TortOS plorpos-me11.8):
+ * armed by the host right before the present it applies to, and used up by
+ * it. g_host_dst is the rect the host handed present, which the pointer maps
+ * to whatever the port draws into. */
+static bool        g_dso_armed, g_dso_top_big;
+static diatom_rect g_dso_big, g_dso_small;
+static diatom_rect g_host_dst;
 
 /* Output gain, by ioctl on /dev/snd/controlC0.
  *
@@ -1615,17 +1627,36 @@ static diatom_tap *build_map(int src, int dst, diatom_filter filter)
 	return m;
 }
 
+/* The host's nearest (blit_screen in main.c), which build_map's rounds
+ * differently at a fractional factor: the DS Overlay drawn here has to match
+ * the picture the host composed for it, pixel for pixel. */
+static diatom_tap *build_floor_map(int src, int dst)
+{
+	diatom_tap *m;
+	int i;
+
+	if (src <= 0 || dst <= 0) return NULL;
+	m = malloc((size_t)dst * sizeof *m);
+	if (!m) return NULL;
+	for (i = 0; i < dst; i++) {
+		m[i].idx = (int)((long)i * src / dst);
+		m[i].w   = 0;
+	}
+	return m;
+}
+
 static bool ensure_maps(int src_w, int src_h, diatom_rect dst,
-                        diatom_filter filter)
+                        diatom_filter filter, bool floor_map)
 {
 	if (g_map_valid && src_w == g_map_src_w && src_h == g_map_src_h &&
-	    filter == g_map_filter && !memcmp(&dst, &g_map_dst, sizeof dst))
+	    filter == g_map_filter && floor_map == g_map_floor &&
+	    !memcmp(&dst, &g_map_dst, sizeof dst))
 		return true;
 
 	free(g_colmap);
 	free(g_rowmap);
-	g_colmap = build_map(src_w, dst.w, filter);
-	g_rowmap = build_map(src_h, dst.h, filter);
+	g_colmap = floor_map ? build_floor_map(src_w, dst.w) : build_map(src_w, dst.w, filter);
+	g_rowmap = floor_map ? build_floor_map(src_h, dst.h) : build_map(src_h, dst.h, filter);
 	g_map_valid = g_colmap && g_rowmap;
 	if (!g_map_valid) return false;
 
@@ -1633,6 +1664,7 @@ static bool ensure_maps(int src_w, int src_h, diatom_rect dst,
 	g_map_src_h = src_h;
 	g_map_dst   = dst;
 	g_map_filter = filter;
+	g_map_floor = floor_map;
 	return true;
 }
 
@@ -1742,13 +1774,103 @@ static inline diatom_rgb mix(diatom_rgb a, diatom_rgb b, int w)
 #define UNDER_ROW_MAX 4096
 static uint32_t g_under_row[UNDER_ROW_MAX];
 
+/* The DS Overlay's small screen (diatom_port_ds_overlay): its column map, the
+ * host's x * src / dst, rebuilt when its width changes. */
+static int g_dso_xmap[UNDER_ROW_MAX];
+static int g_dso_xmap_w = -1, g_dso_xmap_src = -1;
+
+/* One output row of the small screen mixed over the big one, into `out` in
+ * ORDINARY memory (the page is slow to read). The mix is the host's
+ * blend_screen, on the two pixels in the core's format, then converted as
+ * cache_row converts: the host's canvas, pixel for pixel. `big_row` is the big
+ * screen's source row under this output row, `big_out` the same row already
+ * converted (the panel's order, the integer-row buffer) when there is one.
+ *
+ * In the panel's own order an XRGB8888 pixel converts to itself, so the big
+ * one is read from big_out and the mix needs no repacking: measured, the
+ * small screen's 307 rows were ~2 ms of a 4.3 ms present before this path. */
+static void inset_row(uint32_t *out, int y, int x0, int x1, diatom_rect dst,
+                      const uint8_t *big_row, const uint32_t *big_out,
+                      const uint8_t *in, size_t pitch, int ih, diatom_pixfmt fmt)
+{
+	const unsigned ro = g_vinfo.red.offset;
+	const unsigned go = g_vinfo.green.offset;
+	const unsigned bo = g_vinfo.blue.offset;
+	const diatom_rect r = g_dso_small;
+	const uint8_t *srow = in + (size_t)((long)(y - r.y) * ih / r.h) * pitch;
+	const int a0 = r.x > x0 ? r.x : x0, a1 = r.x + r.w < x1 ? r.x + r.w : x1;
+	const int *xm = g_dso_xmap;
+	int x;
+
+	if (fmt == DIATOM_PIX_RGB565) {
+		const uint16_t *sp = (const uint16_t *)(const void *)srow;
+		const uint16_t *bp = (const uint16_t *)(const void *)big_row;
+
+		for (x = a0; x < a1; x++) {
+			uint32_t a = sp[xm[x - r.x]], b = bp[g_colmap[x - dst.x].idx], c, rr, gg, bb;
+
+			a = (a | a << 16) & 0x07e0f81f;
+			b = (b | b << 16) & 0x07e0f81f;
+			b = ((a * 26 + b * 6) >> 5) & 0x07e0f81f;
+			c = (b | b >> 16) & 0xffff;
+			rr = (c >> 11) & 0x1f; gg = (c >> 5) & 0x3f; bb = c & 0x1f;
+			out[x] = g_opaque | (((rr << 3) | (rr >> 2)) << ro)
+			       | (((gg << 2) | (gg >> 4)) << go) | (((bb << 3) | (bb >> 2)) << bo);
+		}
+	} else if (big_out && ro == 16 && go == 8 && bo == 0) {
+		const uint32_t *sp = (const uint32_t *)(const void *)srow;
+		const uint32_t opaque = g_opaque;
+
+		x = a0;
+#ifdef __ARM_NEON
+		/* Four at a time: the same (a * 13 + b * 3) >> 4 on each channel
+		 * byte, which is what the host's masked arithmetic comes to - no
+		 * field carries into the next. The small screen's pixels are
+		 * gathered first (its column map is not a whole factor). */
+		{
+			const uint8x8_t k13 = vdup_n_u8(13), k3 = vdup_n_u8(3);
+			const uint32x4_t rgb = vdupq_n_u32(0x00ffffffu), op = vdupq_n_u32(opaque);
+
+			for (; x + 4 <= a1; x += 4) {
+				const uint32_t g4[4] = { sp[xm[x - r.x]], sp[xm[x + 1 - r.x]],
+				                         sp[xm[x + 2 - r.x]], sp[xm[x + 3 - r.x]] };
+				const uint8x16_t a = vreinterpretq_u8_u32(vld1q_u32(g4));
+				const uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(big_out + x));
+				const uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(a), k13), vget_low_u8(b), k3);
+				const uint16x8_t hi = vmlal_u8(vmull_u8(vget_high_u8(a), k13), vget_high_u8(b), k3);
+				const uint32x4_t m = vreinterpretq_u32_u8(vcombine_u8(vshrn_n_u16(lo, 4), vshrn_n_u16(hi, 4)));
+
+				vst1q_u32(out + x, vorrq_u32(vandq_u32(m, rgb), op));
+			}
+		}
+#endif
+		for (; x < a1; x++) {
+			const uint32_t a = sp[xm[x - r.x]], b = big_out[x];
+
+			out[x] = opaque | ((((a & 0xff00ff) * 13 + (b & 0xff00ff) * 3) >> 4) & 0xff00ff)
+			                | ((((a & 0x00ff00) * 13 + (b & 0x00ff00) * 3) >> 4) & 0x00ff00);
+		}
+	} else {
+		const uint32_t *sp = (const uint32_t *)(const void *)srow;
+		const uint32_t *bp = (const uint32_t *)(const void *)big_row;
+
+		for (x = a0; x < a1; x++) {
+			const uint32_t a = sp[xm[x - r.x]], b = bp[g_colmap[x - dst.x].idx];
+			const uint32_t c = ((((a & 0xff00ff) * 13 + (b & 0xff00ff) * 3) >> 4) & 0xff00ff)
+			                 | ((((a & 0x00ff00) * 13 + (b & 0x00ff00) * 3) >> 4) & 0x00ff00);
+
+			out[x] = g_opaque | (((c >> 16) & 0xff) << ro) | (((c >> 8) & 0xff) << go) | ((c & 0xff) << bo);
+		}
+	}
+}
+
 /* Scale-blit src into the destination rect of one page, converting to the
  * framebuffer's own channel order (offsets read from the driver, not assumed).
  *
  * CLIPS rather than refuses: integer shows a source larger than the panel 1:1
  * (SNES hires), and dropping the frame would be the wrong answer to that. */
 static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
-                 diatom_pixfmt fmt, diatom_rect dst)
+                 diatom_pixfmt fmt, diatom_rect dst, const void *inset)
 {
 	const unsigned ro = g_vinfo.red.offset;
 	const unsigned go = g_vinfo.green.offset;
@@ -1839,6 +1961,8 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 		diatom_tap ty = g_rowmap[y - dst.y];
 		uint32_t *row = (uint32_t *)(page + (size_t)y * g_finfo.line_length);
 		bool band = under && y >= uy0 && y < uy0 + g_ov_h;
+		/* A DS Overlay's small screen crosses this row (diatom_port_ds_overlay). */
+		bool inrow = inset && y >= g_dso_small.y && y < g_dso_small.y + g_dso_small.h;
 
 		if (nrow_ok && !band && !ty.w) {
 			if (ty.idx != nrow_idx) {
@@ -1848,12 +1972,27 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 				BLIT_ROW_NEAREST();
 				nrow_idx = ty.idx;
 			}
-			memcpy(row + x0, nrow + x0, (size_t)(x1 - x0) * sizeof *row);
+			if (!inrow) {
+				memcpy(row + x0, nrow + x0, (size_t)(x1 - x0) * sizeof *row);
+				continue;
+			}
+			/* The big screen's row as it is, the small one's span mixed
+			 * over it in ordinary memory: written once each. */
+			{
+				int a0 = g_dso_small.x > x0 ? g_dso_small.x : x0;
+				int a1 = g_dso_small.x + g_dso_small.w < x1 ? g_dso_small.x + g_dso_small.w : x1;
+
+				inset_row(g_under_row, y, x0, x1, dst, (const uint8_t *)src + (size_t)ty.idx * pitch,
+				          nrow, (const uint8_t *)inset, pitch, h, fmt);
+				if (a0 > x0) memcpy(row + x0, nrow + x0, (size_t)(a0 - x0) * sizeof *row);
+				if (a1 > a0) memcpy(row + a0, g_under_row + a0, (size_t)(a1 - a0) * sizeof *row);
+				if (x1 > a1) memcpy(row + a1, nrow + a1, (size_t)(x1 - a1) * sizeof *row);
+			}
 			continue;
 		}
 		nrow_idx = -1;
 		{
-		uint32_t *out = band ? g_under_row : row;
+		uint32_t *out = (band || inrow) ? g_under_row : row;
 		const uint32_t *c0 = cache_row(src, pitch, fmt, ty.idx, w);
 		const uint32_t *c1 = ty.w ? cache_row(src, pitch, fmt, ty.idx + 1, w) : NULL;
 
@@ -1861,6 +2000,11 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 		else if (w == dst.w)   /* 1:1 across: the cache row IS the output row */
 			memcpy(out + x0, c0 + (x0 - dst.x), (size_t)(x1 - x0) * sizeof *out);
 		else      BLIT_ROW_NEAREST();
+		if (inrow) {   /* under a notice too: mixed in ordinary memory, then as below */
+			inset_row(out, y, x0, x1, dst, (const uint8_t *)src + (size_t)ty.idx * pitch,
+			          NULL, (const uint8_t *)inset, pitch, h, fmt);
+			if (!band) memcpy(row + x0, out + x0, (size_t)(x1 - x0) * sizeof *row);
+		}
 
 		/* Drawn in ordinary memory, then copied to the page and to the
 		 * notice's slice of it - two writes, and never a read of the page. */
@@ -1897,16 +2041,41 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
                          diatom_filter filter)
 {
 	uint64_t t0 = 0, t1 = 0;
-	bool rect_changed;
+	bool rect_changed, dso = g_dso_armed, floor_map = false;
+	const void *inset = NULL;
 	int page;
 
+	g_dso_armed = false;   /* for this present only, drawn or not */
 	/* Dupe frame: the front page already shows it. Nothing to draw, nothing
 	 * to flip. */
 	if (!src || w <= 0 || h <= 0) return;
 
 	if (g_sh_dirty) shader_reconcile();
+	g_host_dst = dst;
 
-	rect_changed = !g_map_valid || memcmp(&dst, &g_map_dst, sizeof dst) != 0;
+	/* A DS Overlay (diatom_port_ds_overlay): the stacked frame's big screen
+	 * is drawn as any frame into its rect, through the integer-row path, and
+	 * blit mixes the small one into the rows it crosses. */
+	if (dso && h == w * 3 / 2 && !g_win && w <= UNDER_ROW_MAX) {
+		const uint8_t *top = src, *bot = (const uint8_t *)src + (size_t)(h / 2) * pitch;
+
+		h /= 2;
+		src   = g_dso_top_big ? top : bot;
+		inset = g_dso_top_big ? bot : top;
+		dst   = g_dso_big;
+		filter = DIATOM_FILTER_NEAREST;
+		floor_map = true;
+		if (g_dso_small.w != g_dso_xmap_w || w != g_dso_xmap_src) {
+			int x;
+
+			for (x = 0; x < g_dso_small.w; x++) g_dso_xmap[x] = (int)((long)x * w / g_dso_small.w);
+			g_dso_xmap_w = g_dso_small.w;
+			g_dso_xmap_src = w;
+		}
+	}
+
+	rect_changed = !g_map_valid || memcmp(&dst, &g_map_dst, sizeof dst) != 0 ||
+	               floor_map != g_map_floor;
 
 	/* What the PORT was handed, which is not the same claim as what the host
 	 * computed and logged. A game came up filling only the left half of the
@@ -1940,14 +2109,14 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 		 * into this one, which is what draws an image twice across a row. */
 		snprintf(m, sizeof m,
 		         "present: src %dx%d pitch %zu (%zu px) fmt %d -> dst %dx%d "
-		         "at %d,%d (panel %ux%u)%s",
+		         "at %d,%d (panel %ux%u)%s%s",
 		         w, h, pitch, span, (int)fmt, dst.w, dst.h, dst.x, dst.y,
-		         g_vinfo.xres, g_vinfo.yres,
+		         g_vinfo.xres, g_vinfo.yres, inset ? ", DS overlay" : "",
 		         span >= (size_t)w ? "" : "  <-- STRIDE SHORTER THAN WIDTH");
 		diatom_port_log(DIATOM_LOG_INFO, m);
 	}
 
-	if (!ensure_maps(w, h, dst, filter)) {
+	if (!ensure_maps(w, h, dst, filter, floor_map)) {
 		/* Silent until now: a failed map means present draws nothing at all
 		 * and the panel holds whatever was there, which looks like the game
 		 * having frozen rather than like an allocation having failed. */
@@ -1971,7 +2140,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	g_ov_live = g_ov && diatom_port_now_us() < g_ov_until;
 
 	if (g_pan_broken) {
-		blit(page_base(g_front), src, w, h, pitch, fmt, dst);
+		blit(page_base(g_front), src, w, h, pitch, fmt, dst, inset);
 		if (diatom_port_now_us() < g_osd_until) {
 			draw_gain_bar(page_base(g_front));
 			g_osd_painted[g_front] = true;
@@ -2007,7 +2176,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 
 	if (g_present_debug) t0 = diatom_port_now_us();
 
-	blit(page_base(page), src, w, h, pitch, fmt, dst);
+	blit(page_base(page), src, w, h, pitch, fmt, dst, inset);
 	/* Painted, or unpainted. A page keeps whatever was last written outside
 	 * dst, so the bar has to be taken off the same page it was put on - and
 	 * only here, where this page is the one being prepared and no one is
@@ -2731,6 +2900,28 @@ int  diatom_port_take_skip(void)
 
 /* No DS layouts or touch panel here (TortOS plorpos-3yv.47). */
 void diatom_port_split(bool on, diatom_rect top, diatom_rect bot) { (void)on; (void)top; (void)bot; }
+
+/* The DS Overlay without the host's panel-sized canvas (TortOS plorpos-me11.8).
+ * Measured on the Brick in a Mario Kart DS race: the canvas (composed, then
+ * blitted 1:1 with every pixel converted) cost ~7 ms of the emulation core's
+ * 16.7 ms - DSperate's thread layout pins that thread to one core - and ~600
+ * of 2650 frames went unpresented. Not with a shader chain up (its GL path
+ * takes one picture), and only with the small screen inside the big one,
+ * inside the panel. */
+bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big)
+{
+	g_dso_armed = false;
+	if (g_win || g_sh_dirty || big.w <= 0 || big.h <= 0 || small.w <= 0 || small.h <= 0 ||
+	    big.x < 0 || big.y < 0 || big.x + big.w > (int)g_vinfo.xres || big.y + big.h > (int)g_vinfo.yres ||
+	    small.x < big.x || small.y < big.y || small.x + small.w > big.x + big.w ||
+	    small.y + small.h > big.y + big.h || (int)g_vinfo.xres > UNDER_ROW_MAX)
+		return false;
+	g_dso_big = big;
+	g_dso_small = small;
+	g_dso_top_big = top_big;
+	g_dso_armed = true;
+	return true;
+}
 #ifdef DIATOM_PORT_ZERO40
 /* The Zero 40's touch panel (axs_ts, five type-B slots in panel pixels) as the
  * libretro pointer: the first finger, over the picture as drawn - for the DS
@@ -2796,7 +2987,7 @@ static void ts_read(void)
 
 bool diatom_port_pointer(int16_t *x, int16_t *y)
 {
-	const diatom_rect d = g_map_dst;
+	const diatom_rect d = g_host_dst;
 	float px, py, fx, fy;
 
 	if (!g_ts[0].down || !g_map_valid || d.w <= 0 || d.h <= 0) return false;

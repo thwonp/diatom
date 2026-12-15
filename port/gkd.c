@@ -708,6 +708,7 @@ static void dual_touch(const SDL_Event *e)
 }
 #endif
 
+bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big) { (void)big; (void)small; (void)top_big; return false; }
 void diatom_port_split(bool on, diatom_rect top, diatom_rect bot)
 {
 	g_split = on;

@@ -227,6 +227,14 @@ void diatom_port_present_stop(diatom_park park);
  * diatom_port_pointer. */
 void diatom_port_split(bool on, diatom_rect top, diatom_rect bot);
 
+/* A DS Overlay layout drawn by the port rather than composed by the host
+ * (TortOS plorpos-me11.8): the NEXT present gets the whole stacked frame and
+ * draws its top half (bottom if !top_big) into `big` and the other half over
+ * `small`, mixed 13/16, both nearest - the host's compose_overlay, pixel for
+ * pixel, without the panel-sized canvas between. Asked before each present;
+ * false (a port that cannot, or not right now): the host composes as before. */
+bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big);
+
 /* The libretro pointer for a touch panel: where a finger is on the split's
  * bottom screen, in the whole frame's -0x7fff..0x7fff (top half is screen 1,
  * bottom half screen 2). True while pressed. A port with no panel: false. */
