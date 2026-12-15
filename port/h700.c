@@ -2320,6 +2320,11 @@ double diatom_port_refresh_hz(void)
 	return 59.57;
 }
 
+/* The GL window's swap returns once the GPU is done with the frame, not at the panel: measured on the RG28XX with
+ * arqN64 through HW render, swaps of 4-5 ms and up to 95 presents a second (0.15 ms once the loop sleeps). So on the GL
+ * path the paced loop keeps the panel's clock itself; fbdev's present waits for the flip thread (plorpos-0spp.1.1). */
+bool diatom_port_present_waits(void) { return !g_win; }
+
 bool diatom_port_pace(bool want)
 {
 	g_pace = want && !g_pan_broken;

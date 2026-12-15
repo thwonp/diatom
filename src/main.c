@@ -1046,6 +1046,9 @@ __attribute__((weak)) void diatom_port_touch_core(bool on) { (void)on; }
 __attribute__((weak)) double diatom_port_panel_hz(void) { return 0.0; }
 /* Optional port hook: block until the frame just presented has latched at a vsync (only after a lock said yes). */
 __attribute__((weak)) void diatom_port_vsync_wait(void) {}
+/* Optional port hook: whether the last present waited for the panel (paced). A port whose present can return before the
+ * panel takes the frame says no, and the paced loop keeps the panel's clock itself (plorpos-0spp.1.1). */
+__attribute__((weak)) bool diatom_port_present_waits(void) { return true; }
 static int  g_ff_speed = 1;      /* 1 = normal; SETSPEED clamps to [1, MAX] */
 /* Fast Forward (Toggle)'s state (TortOS plorpos-73b): on from one press to the next. Kept through the pause menu and a
  * state save; off at every RUN and on any state load (owner). */
@@ -2800,12 +2803,22 @@ static int run_session_inner(const diatom_session *sn)
 			 * show and returns at once, and the fresh frame after it finds
 			 * the flip thread idle, so neither waits: PS1 on the H700 ran at
 			 * 2x (plorpos-8ah). Those two sleep to one panel period after
-			 * the previous iteration, as the vsync lock does (f1p.81). */
+			 * the previous iteration, as the vsync lock does (f1p.81).
+			 *
+			 * And on a port whose present does not wait for the panel at all
+			 * (the H700's GL window: the Mali swap returns once the GPU is
+			 * done, so arqN64 through HW render ran 61-66 fps against 59.99 and
+			 * dropped 2000+ audio frames a second, plorpos-0spp.1.1). Every
+			 * iteration sleeps to the panel's clock, kept absolute: a late one
+			 * is owed and the next ones repay it, as the unpaced clock does,
+			 * and more than four periods behind starts over (a resync). */
 			if (paced) {
 				uint64_t mark = now;   /* the next due time counts from here */
+				const bool waits = diatom_port_present_waits();
 
-				if ((!g_frame_fresh || pc_dupe) && pc_last) {
-					double due = (double)pc_last + 1e6 / diatom_port_refresh_hz();
+				if ((!g_frame_fresh || pc_dupe || !waits) && pc_last) {
+					const double pu = 1e6 / diatom_port_refresh_hz();
+					double due = (double)pc_last + pu;
 
 					if (due > (double)now) {
 						double d = due - (double)now;
@@ -2821,6 +2834,12 @@ static int run_session_inner(const diatom_session *sn)
 						 * time the frame-skip rule should count as late. */
 						if (fs_exit) fs_exit = now;
 #endif
+					} else if (!waits) {
+						if ((double)now - due <= 4.0 * pu) mark = (uint64_t)due;
+						else {
+							resyncs++;
+							g_stat[SLOT(g_mode, g_filter)].resyncs++;
+						}
 					}
 				}
 				pc_dupe = !g_frame_fresh;
