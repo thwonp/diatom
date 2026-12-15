@@ -277,6 +277,12 @@ static int RETRO_CALLCONV mic_read(retro_microphone_t *m, int16_t *samples, size
 
 static bool env_cb(unsigned cmd, void *data)
 {
+	/* RETRO_ENVIRONMENT_PRIVATE and up is a core's own contract with its own frontend (PokeDaisy's PD_ENV_*): never
+	 * ours. MASK keeps the low 16 bits, so one used to land on a standard case: PokeDaisy's 0x2000D on
+	 * SET_DISK_CONTROL_INTERFACE took its struct as disk callbacks and the next call jumped into a path string
+	 * (SIGBUS, TortOS plorpos-oe0.50.1). */
+	if (cmd & RETRO_ENVIRONMENT_PRIVATE)
+		return false;
 	switch (MASK(cmd)) {
 
 	/* ---- video ---------------------------------------------------------- */
