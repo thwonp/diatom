@@ -2192,8 +2192,23 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 
 	audio_debug_tick();
 	/* Dupe frame: the front page already shows it. Nothing to draw, nothing
-	 * to flip. */
-	if (!src || w <= 0 || h <= 0) return;
+	 * to flip - except when paced, where a picture waits only for the flip
+	 * queue: a dupe that queued nothing let the next two pictures through
+	 * without a wait, so Yabanjin's one dupe in five ran Burning Rangers'
+	 * intro at 74 fps on the RG35XXSP (5 runs per 4 vsyncs) and overflowed
+	 * the audio (TortOS plorpos-0spp.16). Paced, it queues the newest page
+	 * again, unblitted: one vsync, as a picture takes. */
+	if (!src || w <= 0 || h <= 0) {
+		if (!src && g_pace && g_flip_running && !g_win && g_presented && !g_handed_over) {
+			pthread_mutex_lock(&g_flip_mx);
+			while (g_flip_running && g_pending >= 0)
+				pthread_cond_wait(&g_flip_idle, &g_flip_mx);
+			g_pending = g_inflight >= 0 ? g_inflight : g_front;
+			pthread_cond_signal(&g_flip_cv);
+			pthread_mutex_unlock(&g_flip_mx);
+		}
+		return;
+	}
 
 	if (g_sh_dirty) shader_reconcile();
 
