@@ -197,6 +197,28 @@ static void audio_release(void)
 	diatom_port_log(DIATOM_LOG_INFO, msg);
 }
 
+/* A reopened sink takes ~240 ms to start pulling: PipeWire wakes the
+ * suspended node and the codec. Written meanwhile, the sound overflowed the
+ * queue; waited for, it held the picture (TortOS plorpos-4jdi). So the game
+ * runs from its first frame and, until the sink takes sound, the queue holds
+ * only the newest half buffer (the rate target, so A/V timing is the usual
+ * one once it plays), faded in; what is older is let go and counted apart
+ * from overflow drops. */
+#define WAKE_KEEP      (AUDIO_BUFFER_FRAMES / 2)   /* frames held while the sink wakes */
+#define WAKE_FADE      256                         /* frames of fade-in at the front */
+#define WAKE_SECOND_US 45000   /* a running sink takes again within this (periods are ~21 ms) */
+#define WAKE_MAX_US    600000  /* a sink that never takes: back to plain writes */
+static bool     g_waking;
+static uint64_t g_wake_t0;
+static uint64_t g_wake_took;               /* when a first take was seen; 0 none yet */
+static size_t   g_wake_level;              /* queued frames after the last refill */
+static size_t   g_wake_n;                  /* frames in g_wake_ring */
+static unsigned long long g_wake_dropped;
+static int16_t  g_wake_ring[WAKE_KEEP * 2];
+/* Paused, not ended: a Continue reopens the sink while the launcher's menu is
+ * still on screen (level_invalidate), which hides part of the wake. */
+static bool     g_claim_at_resume;
+
 static void audio_claim(void)
 {
 	uint64_t t0 = diatom_port_now_us();
@@ -207,9 +229,77 @@ static void audio_claim(void)
 	if (!audio_open(g_audio_dev[0] ? g_audio_dev : NULL) && g_audio_dev[0] &&
 	    audio_open(NULL))
 		g_audio_dev[0] = '\0';
+	g_waking = g_audio != 0;
+	g_wake_t0 = diatom_port_now_us();
+	g_wake_level = g_wake_n = 0;
+	g_wake_took = 0;
+	g_wake_dropped = 0;
 	snprintf(msg, sizeof msg, "audio: claimed the sink (%llu us)",
 	         (unsigned long long)(diatom_port_now_us() - t0));
 	diatom_port_log(DIATOM_LOG_INFO, msg);
+}
+
+/* Keep the newest WAKE_KEEP frames of what is written, oldest first. */
+static void wake_keep(const int16_t *frames, size_t n)
+{
+	if (n >= WAKE_KEEP) {
+		g_wake_dropped += g_wake_n + n - WAKE_KEEP;
+		memcpy(g_wake_ring, frames + (n - WAKE_KEEP) * 2, sizeof g_wake_ring);
+		g_wake_n = WAKE_KEEP;
+		return;
+	}
+	if (g_wake_n + n > WAKE_KEEP) {
+		size_t drop = g_wake_n + n - WAKE_KEEP;
+
+		memmove(g_wake_ring, g_wake_ring + drop * 2, (g_wake_n - drop) * 2 * sizeof(int16_t));
+		g_wake_n -= drop;
+		g_wake_dropped += drop;
+	}
+	memcpy(g_wake_ring + g_wake_n * 2, frames, n * 2 * sizeof(int16_t));
+	g_wake_n += n;
+}
+
+/* A write while the sink wakes: true when it was taken here.
+ *
+ * Running = two takes from the queue. SDL takes one period from a new stream
+ * at once, before the sink has woken (measured 3-23 ms after the open, then
+ * nothing for ~240 ms), and taking that for the start overflowed the queue.
+ * So after a first take the writes go straight on, and a second take within
+ * WAKE_SECOND_US says the sink runs; none, and it was the prefill: back to the
+ * held newest half. */
+static bool audio_wake_write(const int16_t *frames, size_t n)
+{
+	static int16_t buf[WAKE_KEEP * 2];
+	uint64_t now = diatom_port_now_us();
+	size_t q = SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES, i;
+	bool took = g_wake_level && q < g_wake_level;
+	char msg[128];
+
+	if ((took && g_wake_took) || now - g_wake_t0 >= WAKE_MAX_US) {
+		g_waking = false;
+		snprintf(msg, sizeof msg, "audio: the sink took sound %llu ms after the open%s; %llu frames let go meanwhile",
+		         (unsigned long long)((g_wake_took ? g_wake_took : now) - g_wake_t0) / 1000,
+		         took ? "" : " (gave up waiting)", g_wake_dropped);
+		diatom_port_log(DIATOM_LOG_INFO, msg);
+		return false;
+	}
+	wake_keep(frames, n);
+	if (took && !g_wake_took) g_wake_took = now;
+	if (g_wake_took && now - g_wake_took < WAKE_SECOND_US) {
+		SDL_QueueAudio(g_audio, frames, (Uint32)(n * AUDIO_FRAME_BYTES));
+		g_wake_level = SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES;
+		return true;
+	}
+	g_wake_took = 0;   /* a lone take: the prefill */
+	memcpy(buf, g_wake_ring, g_wake_n * 2 * sizeof(int16_t));
+	for (i = 0; i < WAKE_FADE && i < g_wake_n; i++) {
+		buf[i * 2]     = (int16_t)(buf[i * 2]     * (int)i / WAKE_FADE);
+		buf[i * 2 + 1] = (int16_t)(buf[i * 2 + 1] * (int)i / WAKE_FADE);
+	}
+	SDL_ClearQueuedAudio(g_audio);
+	SDL_QueueAudio(g_audio, buf, (Uint32)(g_wake_n * AUDIO_FRAME_BYTES));
+	g_wake_level = SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES;
+	return true;
 }
 
 /* ---------- the microphone (TortOS plorpos-3yv.75) ------------------------ */
@@ -790,6 +880,7 @@ size_t diatom_port_audio_write(const int16_t *frames, size_t n)
 	 * storm in place of silence. */
 #if defined(DIATOM_PORT_ROTATE)
 	if (frames && n) audio_claim();
+	if (g_waking && g_audio && frames && n && audio_wake_write(frames, n)) return n;
 #endif
 	if (g_audio && g_audio_dev[0] &&
 	    SDL_GetAudioDeviceStatus(g_audio) == SDL_AUDIO_STOPPED) {
@@ -1631,11 +1722,17 @@ static void bl_write(const char *path, int raw)
 
 /* wpctl is a process, ~tens of ms: far too slow for the frame loop, so sets go
  * to a worker. Latest wins - a burst of presses is one write of where they
- * ended, not a queue of stale ones. */
+ * ended, not a queue of stale ones. The read the levels need after every
+ * handover goes there too: done in the frame it cost the Rotate ~240 ms, the
+ * first frame of every game and of every Continue, held on screen and counted
+ * as a resync (TortOS plorpos-4jdi). */
 static pthread_t       g_vol_thread;
 static pthread_mutex_t g_vol_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_vol_cv = PTHREAD_COND_INITIALIZER;
 static int             g_vol_want = -1;
+static bool            g_vol_read;          /* a read is asked for */
+static unsigned        g_vol_gen;           /* bumped by invalidate: older reads are stale */
+static int             g_vol_got = -1;      /* the read's level, for g_vol_gen; -1 none yet */
 
 static void run_wait(char *const argv[])
 {
@@ -1656,9 +1753,30 @@ static void *vol_worker(void *arg)
 		int want;
 
 		pthread_mutex_lock(&g_vol_mu);
-		while (g_vol_want < 0) pthread_cond_wait(&g_vol_cv, &g_vol_mu);
+		while (g_vol_want < 0 && !g_vol_read) pthread_cond_wait(&g_vol_cv, &g_vol_mu);
 		want = g_vol_want;
 		g_vol_want = -1;
+		if (want < 0) {   /* a read: after any set, so it sees the set */
+			unsigned gen = g_vol_gen;
+			FILE *f;
+			float v;
+			int lv = -1;
+
+			g_vol_read = false;
+			pthread_mutex_unlock(&g_vol_mu);
+			f = popen("wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null", "r");
+			if (f) {
+				if (fscanf(f, "Volume: %f", &v) == 1) {
+					lv = (int)(v * GAIN_LEVELS + 0.5f);
+					lv = lv < 0 ? 0 : lv > GAIN_LEVELS ? GAIN_LEVELS : lv;
+				}
+				pclose(f);
+			}
+			pthread_mutex_lock(&g_vol_mu);
+			if (gen == g_vol_gen) g_vol_got = lv;
+			pthread_mutex_unlock(&g_vol_mu);
+			continue;
+		}
 		pthread_mutex_unlock(&g_vol_mu);
 
 		snprintf(pct, sizeof pct, "%d%%", want * 100 / GAIN_LEVELS);
@@ -1667,21 +1785,21 @@ static void *vol_worker(void *arg)
 	return NULL;
 }
 
-/* Read synchronously, but only at start and after a handover (invalidate),
- * never per frame: the one wpctl run lands where a menu is already up. */
+/* Only at start and after a handover (invalidate), never per frame, and never
+ * waited for: the first call asks the worker, a later one takes its answer.
+ * Until then the level is unknown, as before the read (a volume key in those
+ * first ~quarter second does nothing). A SETLEVEL meanwhile wins. */
 static void gain_ensure(void)
 {
-	FILE *f;
-	float v;
-
 	if (g_level >= 0) return;
-	f = popen("wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null", "r");
-	if (!f) return;
-	if (fscanf(f, "Volume: %f", &v) == 1) {
-		int lv = (int)(v * GAIN_LEVELS + 0.5f);
-		g_level = lv < 0 ? 0 : lv > GAIN_LEVELS ? GAIN_LEVELS : lv;
+	pthread_mutex_lock(&g_vol_mu);
+	if (g_vol_got >= 0) {
+		g_level = g_vol_got;
+	} else if (!g_vol_read) {
+		g_vol_read = true;
+		pthread_cond_signal(&g_vol_cv);
 	}
-	pclose(f);
+	pthread_mutex_unlock(&g_vol_mu);
 }
 
 static void gain_apply(void)
@@ -1936,6 +2054,17 @@ void diatom_port_level_invalidate(void)
 #if defined(DIATOM_PORT_RGDS)
 	g_bright2 = -1;
 #endif
+#if defined(DIATOM_PORT_ROTATE)
+	if (g_claim_at_resume) {
+		g_claim_at_resume = false;
+		audio_claim();
+	}
+#endif
+	pthread_mutex_lock(&g_vol_mu);
+	g_vol_gen++;        /* a read still running is of the launcher's time */
+	g_vol_got = -1;
+	g_vol_read = false;
+	pthread_mutex_unlock(&g_vol_mu);
 
 	/* Called at every handover back to a game, so it is also where the volume
 	 * keys pressed while the launcher had the screen - on the shelf, in its
@@ -1983,6 +2112,7 @@ void diatom_port_present_stop(diatom_park park)
 {
 #if defined(DIATOM_PORT_ROTATE)
 	audio_release();   /* a pause or the end of a game: see audio_claim */
+	g_claim_at_resume = park == DIATOM_PARK_KEEP;
 	mic_release();     /* and the mic: the next read takes it back */
 #endif
 	/* A pause keeps the window mapped with its last frame: the launcher
