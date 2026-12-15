@@ -25,6 +25,9 @@
 #include <malloc.h>   /* malloc_trim, run_session */
 #include <sys/stat.h>
 #endif
+#ifdef __linux__
+#include <sys/prctl.h>   /* the thread's name, on_crash */
+#endif
 
 #include "cheevos.h"
 #include "diatom.h"
@@ -239,6 +242,7 @@ static volatile sig_atomic_t g_terminate;
 static bool g_stop_lazy;
 static bool g_hk_quit;         /* the Save and Quit hotkey was pressed this frame */
 static bool g_quit_requested;   /* launcher said QUIT */
+static uint64_t g_stop_us;      /* when STOP arrived, for the stop time in the summary */
 /* --host-menu: something outside Diatom owns MENU (TortOS's PortMaster
  * RetroArch stand-in, plorpos-3yv.86.6, runs it one-shot under a launcher
  * that freezes the port and draws its own menu), so a tap is nothing here. */
@@ -251,8 +255,7 @@ static int g_wake_pipe[2] = { -1, -1 };
 
 static void on_terminate(int sig)
 {
-	(void)sig;
-	g_terminate = 1;
+	g_terminate = sig > 0 ? sig : 1;
 	/* write() is on the async-signal-safe list; one byte down a non-blocking
 	 * pipe, and a full pipe means a wake is already pending, so the failure
 	 * case is the case that needed nothing. The result is read to keep the
@@ -365,6 +368,28 @@ static const struct {
 static void on_crash(int sig)
 {
 	size_t i;
+
+	/* One line in the log whatever the phase. Between games the launcher only
+	 * sees the socket close, and a resident that died then left no trace at
+	 * all: on the Brick it "vanished" after a game (TortOS plorpos-44vk). The
+	 * thread's name says whose fault it was - a core's own threads outlive
+	 * nothing of ours. write() only, as above. */
+	{
+		static const char *const names[] = { "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT" };
+		const char *n = "signal", *ph = g_phase == PHASE_IDLE ? " between games" :
+		                g_phase == PHASE_LOADING ? " while loading" : " while running";
+		char th[17] = "";
+
+		for (i = 0; i < sizeof crash_lines / sizeof crash_lines[0]; i++)
+			if (crash_lines[i].sig == sig) n = names[i];
+#ifdef __linux__
+		prctl(PR_GET_NAME, th, 0, 0, 0);
+#endif
+		th[16] = '\0';
+		if (write(2, "diatom: fatal ", 14) < 0 || write(2, n, strlen(n)) < 0 ||
+		    write(2, ph, strlen(ph)) < 0 || write(2, " in thread ", 11) < 0 ||
+		    write(2, th, strlen(th)) < 0 || write(2, "\n", 1) < 0) { /* nothing more to try */ }
+	}
 
 	/* PHASE_IDLE says no game was in flight, so there is nothing to report
 	 * about one. Diatom dying between sessions reaches the launcher as the
@@ -1151,6 +1176,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			break;
 		case DIATOM_MSG_STOP:
 			g_stop_lazy = m.lazy;
+			g_stop_us = diatom_port_now_us();
 			return false;
 		case DIATOM_MSG_QUIT:
 			g_quit_requested = true;
@@ -2454,7 +2480,7 @@ static int run_session_inner(const diatom_session *sn)
 		if (diatom_proto_active()) {
 			diatom_msg m;
 			switch (diatom_proto_poll(&m, 0, true)) {
-			case DIATOM_MSG_STOP: stop = true; g_stop_lazy = m.lazy; break;
+			case DIATOM_MSG_STOP: stop = true; g_stop_lazy = m.lazy; g_stop_us = diatom_port_now_us(); break;
 			case DIATOM_MSG_FLUSH: diatom_save_now(); diatom_proto_send("FLUSHED"); break;
 			case DIATOM_MSG_QUIT: stop = true; g_quit_requested = true; break;
 			/* Consumed at the top of the next frame, beside the MENU press it
@@ -2816,6 +2842,13 @@ static int run_session_inner(const diatom_session *sn)
 	 * another name: ActRaiser's 826 KB state took 0.58s, read as 59.53 for a
 	 * 60.10 loop. */
 	const uint64_t t_end = diatom_port_now_us();
+
+	/* Out of the frame loop: whatever happens from here is the exit saves,
+	 * not a core wedged in retro_run. The launcher escalates a STOP that
+	 * goes unanswered for 2.5 s to SIGTERM, and a DS game's 7.7 MB state on
+	 * the Brick's card took 2.4 s alone - the TERM then ended the resident
+	 * after the game (TortOS plorpos-44vk). Older launchers ignore the line. */
+	if (stop) diatom_proto_send("STOPPING");
 	diatom_env_core_log_flush();
 	log_guard_end();
 
@@ -2949,6 +2982,14 @@ static int run_session_inner(const diatom_session *sn)
 	 * produced elsewhere: `crash` by the handler above, since a crash never
 	 * reaches this line, and `error` by nothing yet - there is no post-RUNNING
 	 * failure Diatom can currently detect that is not a crash. */
+	/* STOP to EXIT, which the launcher allows 2.5 s before it sends SIGTERM
+	 * (plorpos-44vk): the exit saves are most of it. */
+	if (g_stop_us) {
+		printf("diatom: stopped in %llu ms%s\n",
+		       (unsigned long long)((diatom_port_now_us() - g_stop_us) / 1000),
+		       g_terminate ? ", terminated by signal on the way" : "");
+		g_stop_us = 0;
+	}
 	diatom_proto_send("EXIT\treason=user");
 	return 0;
 }
@@ -3246,6 +3287,11 @@ int main(int argc, char **argv)
 			}
 #endif
 		}
+		/* A resident that leaves says why: between games the launcher only
+		 * sees the socket close (plorpos-44vk). */
+		if (g_terminate) printf("diatom: resident leaving on signal %d\n", (int)g_terminate);
+		else if (g_quit_requested) printf("diatom: resident leaving on QUIT\n");
+		fflush(stdout);
 		diatom_proto_close();
 	} else {
 		/* Named, not positional. A positional list mis-assigns silently the

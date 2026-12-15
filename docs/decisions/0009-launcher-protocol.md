@@ -101,6 +101,7 @@ RUN\tcore=/mnt/SDCARD/PlayOS/cores/fceumm_libretro.so\trom=/mnt/SDCARD/Roms/NES/
 | `READY proto=1 state=idle\|running` | sent on connect |
 | `RUNNING` | game is up; **Diatom owns the display** |
 | `EXIT reason=user\|error\|crash` | the game ran and stopped |
+| `STOPPING` | a `STOP` was taken: the frame loop is over and the exit saves are being written (TortOS plorpos-44vk); a launcher may stop treating the game as wedged |
 | `ERROR code= msg=` | `bios_missing`, `rom_unreadable`, `core_missing`, … |
 | `SAVED slot=` · `PREVIEW path=` | optional progress events |
 
