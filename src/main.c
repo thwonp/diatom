@@ -1803,6 +1803,14 @@ static void disc_emit(void)
 	                  index, count, open ? "open" : "closed", label);
 }
 
+/* Rewind off for a HW-render core (plorpos-0spp.1.3): every=0, which also
+ * makes the hotkey do nothing, as rewind switched off always has. */
+static void rewind_hw_off(void)
+{
+	diatom_rewind_set_every(0);
+	diatom_port_log(DIATOM_LOG_INFO, "rewind off: the core holds a hardware context");
+}
+
 /* Answered either way, as SETMAP is, so a refusal cannot leave the launcher
  * believing in a disc that is not in the drive. */
 static void disc_set(const diatom_msg *m)
@@ -1928,6 +1936,7 @@ static bool state_plane_msg(const diatom_msg *m)
 		 * SETHOTKEYS is, so a refusal leaves no wrong belief behind. */
 		if (!diatom_rewind_set_every(m->every))
 			diatom_proto_send("ERROR\tcode=bad_rewindspeed\tmsg=%d", m->every);
+		else if (diatom_env_hw_live() && m->every) rewind_hw_off();   /* plorpos-0spp.1.3 */
 		diatom_proto_send("REWINDSPEED\tevery=%u", diatom_rewind_every());
 		return true;
 	case DIATOM_MSG_SETSTYLUSSTICK:
@@ -2203,6 +2212,9 @@ static int run_session_inner(const diatom_session *sn)
 	 * previous session's ring, wrong core or not: state from one core
 	 * restored into another is not a smaller rewind, it is a crash. */
 	diatom_rewind_reset(g_core);
+	/* No rewind while a core holds a hardware context (owner, plorpos-0spp.1.3):
+	 * its states run to megabytes and each capture would also stall on the GPU. */
+	if (diatom_env_hw_live()) rewind_hw_off();
 	g_ff_speed = 1;
 	g_ff_toggled = false;
 	g_hotkey_ff_speed = DIATOM_HOTKEY_FF_SPEED;
