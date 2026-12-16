@@ -183,9 +183,16 @@ def main():
         d.send("SETHOTKEYS\thotkeys=l2:rewind,r2:rewind")
         ck((d.line() or "").startswith("ERROR"), "one action on two buttons is refused")
         ck(d.line("HOTKEYS") == want, "leaving the bindings as they were")
-        d.send("SETHOTKEYS\thotkeys=start:rewind")
-        ck((d.line() or "").startswith("ERROR"), "START is not bindable")
+        # START binds with the modifier only (plorpos-f9jd): alone it is the
+        # game's pause, which a direct binding would hide.
+        d.send("SETHOTKEYS\thotkeys=d.start:rewind")
+        ck((d.line() or "").startswith("ERROR"), "a direct START is not bindable")
         ck(d.line("HOTKEYS") == want, "and nothing changed")
+        d.send("SETHOTKEYS\thotkeys=start:rewind")
+        ck(d.line("HOTKEYS") == "HOTKEYS\thotkeys=start:rewind\tmodifier=menu",
+           "START binds with the modifier")
+        d.send("SETHOTKEYS\thotkeys=" + spec)
+        ck(d.line("HOTKEYS") == want, "and the old set binds back")
         # display and filter were actions until plorpos-gkd.73. A spec saved
         # before that still binds everything else in it, even a full set.
         for old, why in (("sright:ff,sleft:rewind,x:display,a:filter",
@@ -220,7 +227,7 @@ def main():
         ck((d.line() or "").startswith("ERROR"), "START is not a modifier")
         ck(d.line("HOTKEYS") == "HOTKEYS\thotkeys=x:ff\tmodifier=select",
            "and a refused modifier leaves the bindings alone too")
-        d.send("SETHOTKEYS\thotkeys=start:ff\tmodifier=l3")
+        d.send("SETHOTKEYS\thotkeys=d.start:ff\tmodifier=l3")
         ck((d.line() or "").startswith("ERROR"), "a bad binding with a good modifier is refused")
         ck(d.line("HOTKEYS") == "HOTKEYS\thotkeys=x:ff\tmodifier=select",
            "without taking the modifier")
