@@ -1310,6 +1310,12 @@ bool diatom_port_grab(uint8_t **rgb, int *w_out, int *h_out)
 
 static int g_pad = -1;
 
+bool diatom_port_backdrop(const uint8_t *bgra, int w, int h)
+{
+	(void)w; (void)h;
+	return bgra == NULL; /* Prototype implemented on desktop and GKD/Rotate only. */
+}
+
 bool diatom_port_init(diatom_port_caps *out)
 {
 	g_fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);

@@ -110,6 +110,7 @@ static unsigned g_frame;
 static pass     g_ovp, g_fillp;   /* overlay and solid fill, both blended */
 static int      g_fill_color;
 static unsigned g_ov_tex;
+static unsigned g_backdrop_tex;
 static int      g_ov_w, g_ov_h;
 /* HW render (plorpos-0spp.1): a core's frame comes in through this FBO on
  * g_src, by a GLES3 blit; both loaded only when a core asks. */
@@ -356,6 +357,8 @@ void gkdgl_shutdown(void)
 	if (g_copy.prog) p_glDeleteProgram(g_copy.prog);
 	if (g_ovp.prog) p_glDeleteProgram(g_ovp.prog);
 	if (g_fillp.prog) p_glDeleteProgram(g_fillp.prog);
+	if (g_backdrop_tex) p_glDeleteTextures(1, &g_backdrop_tex);
+	g_backdrop_tex = 0;
 	if (g_ov_tex) p_glDeleteTextures(1, &g_ov_tex);
 	memset(&g_ovp, 0, sizeof g_ovp);
 	memset(&g_fillp, 0, sizeof g_fillp);
@@ -768,7 +771,7 @@ void gkdgl_draw_split(int sw, int sh, diatom_rect top, diatom_rect bot, bool lin
 
 /* XRGB8888 and the overlay's BGRA share a layout; this uploads either into
  * `tex`, swapping bytes when the BGRA extension is missing. */
-static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fresh)
+static bool upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fresh)
 {
 	const void *pix = bgra;
 	unsigned fmt = GL_BGRA_EXT;
@@ -778,7 +781,7 @@ static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 
 		if (need > g_swiz_cap) {
 			uint8_t *nb = realloc(g_swiz, need);
-			if (!nb) return;
+			if (!nb) return false;
 			g_swiz = nb;
 			g_swiz_cap = need;
 		}
@@ -800,6 +803,38 @@ static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 	} else {
 		p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, pix);
 	}
+	return true;
+}
+
+bool gkdgl_backdrop_set(const uint8_t *bgra, int w, int h)
+{
+	unsigned next = 0;
+	if (!bgra) {
+		if (g_backdrop_tex) p_glDeleteTextures(1, &g_backdrop_tex);
+		g_backdrop_tex = 0;
+		return true;
+	}
+	/* A failed upload cannot destroy the currently displayed decoration. */
+	while (p_glGetError() != GL_NO_ERROR) { }
+	p_glGenTextures(1, &next);
+	if (!next) return false;
+	if (!upload_bgra(next, bgra, w, h, true) || p_glGetError() != GL_NO_ERROR) {
+		p_glDeleteTextures(1, &next);
+		return false;
+	}
+	if (g_backdrop_tex) p_glDeleteTextures(1, &g_backdrop_tex);
+	g_backdrop_tex = next;
+	return true;
+}
+
+void gkdgl_backdrop_draw(int sw, int sh)
+{
+	if (!g_backdrop_tex) return;
+	g_rot_sh = sh;
+	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	p_glEnable(GL_BLEND);
+	run(&g_ovp, g_backdrop_tex, false, 0, 0, sw, sh, true);
+	p_glDisable(GL_BLEND);
 }
 
 void gkdgl_overlay_set(const uint8_t *bgra, int w, int h)

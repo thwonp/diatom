@@ -1444,6 +1444,12 @@ void diatom_port_audio_get(char *out, size_t cap)
 	if (out && cap) snprintf(out, cap, "%s", g_audio_dev);
 }
 
+bool diatom_port_backdrop(const uint8_t *bgra, int w, int h)
+{
+	(void)w; (void)h;
+	return bgra == NULL; /* Prototype implemented on desktop and GKD/Rotate only. */
+}
+
 bool diatom_port_init(diatom_port_caps *out)
 {
 	gov_recover();

@@ -98,3 +98,7 @@ never started.
 | [0047](0047-the-microphone-is-the-ports.md) | The microphone is the port's, and the core opens it | Accepted |
 | [0048](0048-the-vsync-lock-is-not-on-by-default-beyond-pokedaisy.md) | The vsync lock is not on by default for cores other than PokeDaisy | Accepted (Flip: superseded by 0049) |
 | [0049](0049-the-flip-retimes-its-panel-and-locks-every-core.md) | On the Miyoo Mini Flip, retime the panel to the core and lock every core to it | Accepted |
+| [0050](0050-keep-persistent-art-separate-from-notices.md) | Keep persistent art separate from notices | Mode policy superseded by 0051 |
+| [0051](0051-enable-decorations-only-in-aspect-mode.md) | Enable decorations only in Aspect mode | Accepted |
+| [0052](0052-keep-screen-effects-out-of-decoration-rasters.md) | Keep screen effects out of decoration rasters | Accepted |
+| [0053](0053-replace-bezels-transactionally.md) | Replace bezels transactionally | Accepted for contribution; pending upstream review |

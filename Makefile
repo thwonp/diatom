@@ -46,7 +46,7 @@ PORT_EXTRA_rotate := port/gkd_gl.c
 # The RG DS runs ROCKNIX as the GKD does: the same port file.
 PORT_SRC_rgds    := port/gkd.c
 PORT_EXTRA_rgds  := port/gkd_gl.c
-SRC   := src/main.c src/cheevos.c src/core.c src/env.c src/scale.c src/audio.c src/save.c src/proto.c src/options.c src/zip.c src/rewind.c src/hotkeys.c src/stylus.c src/shot.c $(or $(PORT_SRC_$(PORT)),port/$(PORT).c) $(PORT_EXTRA_$(PORT))
+SRC   := src/bezel.c src/main.c src/cheevos.c src/core.c src/env.c src/scale.c src/audio.c src/save.c src/proto.c src/options.c src/zip.c src/rewind.c src/hotkeys.c src/stylus.c src/shot.c $(or $(PORT_SRC_$(PORT)),port/$(PORT).c) $(PORT_EXTRA_$(PORT))
 OBJ   := $(SRC:%.c=$(BUILD)/%.o)
 BIN   := $(BUILD)/diatom
 CONFORM := $(BUILD)/diatom-conform
@@ -433,7 +433,35 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dslayout check-options
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dslayout check-options check-bezel
+
+.PHONY: check-bezel
+build/desktop/bezel-preview: tools/bezel-preview.c src/bezel.c src/bezel.h port/desktop.c include/diatom_port.h
+	@mkdir -p build/desktop
+	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc $$(pkg-config --cflags sdl2) \
+	  -o $@ tools/bezel-preview.c src/bezel.c port/desktop.c $$(pkg-config --libs sdl2) -lm -lpthread
+
+build/desktop/stubcore-gb.so: test/stubcore.c
+	@mkdir -p build/desktop
+	$(CC) -std=gnu11 -O2 -Isrc -DSTUBCORE_ASPECT='(10.0f / 9.0f)' -shared -fPIC -o $@ $< -lm
+
+build/desktop/bezel-read-check: tools/bezel-read-check.c src/bezel.c src/bezel.h include/diatom_port.h
+	@mkdir -p build/desktop
+	$(CC) -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc -o $@ tools/bezel-read-check.c src/bezel.c
+
+check-bezel: build/desktop/diatom build/desktop/stubcore.so build/desktop/stubcore-gb.so build/desktop/bezel-preview build/desktop/bezel-read-check
+	build/desktop/bezel-read-check
+	python3 test/bezel.py
+
+# Optional: needs a host GLES3 context (Mesa's offscreen driver works in WSL).
+.PHONY: check-bezel-gl
+build/desktop/bezel-gl-check: tools/bezel-gl-check.c port/gkd_gl.c port/gkd_gl.h include/diatom_port.h
+	@mkdir -p build/desktop
+	$(CC) -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Iport $$(pkg-config --cflags sdl2) \
+	  -o $@ tools/bezel-gl-check.c port/gkd_gl.c $$(pkg-config --libs sdl2) -lm
+
+check-bezel-gl: build/desktop/bezel-gl-check
+	SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 build/desktop/bezel-gl-check
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it

@@ -668,6 +668,11 @@ bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linea
 
 static uint64_t       g_ov_until;
 
+bool diatom_port_backdrop(const uint8_t *bgra, int w, int h)
+{
+	return gkdgl_backdrop_set(bgra, w, h);
+}
+
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms)
 {
 	int sw = 0, sh = 0;
@@ -845,6 +850,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 #endif
 	if (g_split) gkdgl_draw_split(g_sw, g_sh, g_split_top, g_split_bot, g_last_linear);
 	else         gkdgl_draw(g_sw, g_sh, dst, g_last_linear);
+	gkdgl_backdrop_draw(g_sw, g_sh);
 	draw_cursor();
 	draw_overlay();
 	draw_osd();
@@ -1674,9 +1680,10 @@ bool diatom_port_grab(uint8_t **rgb, int *w_out, int *h_out)
 	/* The last frame drawn again into the back buffer and read from there -
 	 * after a swap the back buffer's contents are undefined - so the grab
 	 * shows the real scaling, letterboxing and shader, not the core's raw
-	 * framebuffer. Without the overlay and level bars, which are not the
+	 * framebuffer, including its persistent bezel. Without notices and level bars, which are not the
 	 * game. GL reads R,G,B,A; packed down to R,G,B in place. */
 	gkdgl_draw(w, h, g_last_dst, g_last_linear);
+	gkdgl_backdrop_draw(w, h);
 	if (!gkdgl_read(w, h, px)) { free(px); return false; }
 	for (i = 0; i < n; i++) {
 		px[i * 3 + 0] = px[i * 4 + 0];

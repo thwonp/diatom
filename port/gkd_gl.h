@@ -63,6 +63,8 @@ void gkdgl_draw_split(int sw, int sh, diatom_rect top, diatom_rect bot, bool lin
 
 /* Over the frame, after gkdgl_draw. Rects are top-left based, as diatom's.
  * The overlay is a BGRA image with real alpha (a notice); NULL drops it. */
+bool gkdgl_backdrop_set(const uint8_t *bgra, int w, int h);
+void gkdgl_backdrop_draw(int sw, int sh);
 void gkdgl_overlay_set(const uint8_t *bgra, int w, int h);
 void gkdgl_overlay_draw(int sw, int sh, diatom_rect r);
 void gkdgl_fill(int sw, int sh, diatom_rect r, uint8_t red, uint8_t green,

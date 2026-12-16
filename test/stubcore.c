@@ -143,6 +143,10 @@ void retro_get_system_info(struct retro_system_info *info)
 	info->block_extract    = true;
 }
 
+#ifndef STUBCORE_ASPECT
+#define STUBCORE_ASPECT (4.0f / 3.0f)
+#endif
+
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
 	memset(info, 0, sizeof *info);
@@ -150,7 +154,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 	info->geometry.base_height  = cur_h;
 	info->geometry.max_width    = MAX_W;
 	info->geometry.max_height   = MAX_H;
-	info->geometry.aspect_ratio = 4.0f / 3.0f;
+	info->geometry.aspect_ratio = STUBCORE_ASPECT;
 	info->timing.fps            = FPS;
 	info->timing.sample_rate    = RATE;
 }
@@ -439,7 +443,7 @@ void retro_run(void)
 		g.base_height  = cur_h;
 		g.max_width    = MAX_W;
 		g.max_height   = MAX_H;
-		g.aspect_ratio = 4.0f / 3.0f;
+		g.aspect_ratio = STUBCORE_ASPECT;
 		env(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 	}
 
