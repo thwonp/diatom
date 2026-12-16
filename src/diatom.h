@@ -486,6 +486,8 @@ double diatom_audio_ratio_drift(void);     /* current DRC correction, for report
 /* Frames the port refused, this session. Nonzero means rate control is not
  * keeping up - the buffer is hitting a wall rather than being steered. */
 uint64_t diatom_audio_dropped(void);
+/* Microseconds the loop waited for a full sink to take a core's faster-than-real-time audio (audio.c wait_for_room). */
+uint64_t diatom_audio_waited_us(void);
 
 /* Peak absolute sample, and how many of the samples written were non-zero.
  * The first thing to check when nothing is audible. */

@@ -3011,6 +3011,9 @@ static int run_session_inner(const diatom_session *sn)
 		}
 		printf("diatom: audio dropped %llu frame(s)\n",
 		       (unsigned long long)diatom_audio_dropped());
+		if (diatom_audio_waited_us())
+			printf("diatom: audio waited %.1f s for the sink (core ahead of real time)\n",
+			       diatom_audio_waited_us() / 1e6);
 		if (diatom_audio_dropped() || diatom_audio_ff_discarded()) {   /* by what the loop was doing (lock/rewind/ff/catch-up bits) */
 			unsigned m;
 
