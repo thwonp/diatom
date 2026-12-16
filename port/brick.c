@@ -864,6 +864,10 @@ static SDL_GLContext g_glc;
 static bool          g_gl_ok;          /* gkdgl_init succeeded */
 static int           g_gl_w, g_gl_h;
 static diatom_rect   g_gl_dst;         /* the last frame's, for a grab */
+/* HW render (plorpos-0spp.12): the core's FBO, in this window's context. A HW
+ * game always goes through the window, shader or None. */
+static bool          g_hw_on;
+static unsigned      g_hw_fbo;
 
 /* Whichever page the window left on glass becomes our front: the window pans
  * fb0 itself, in its own pages 0 and 1 (glswitch's layer log), and present and
@@ -958,9 +962,14 @@ static void shader_reconcile(void)
 
 	g_sh_dirty = false;
 	if (g_sh_n == 0) {
-		if (g_win) {
+		/* A HW-render core keeps the window: None draws its frame plain. */
+		if (g_win && !g_hw_on) {
 			gl_down();
 			diatom_port_log(DIATOM_LOG_INFO, "shader: None, GL window down");
+		} else if (g_win) {
+			char e[64];
+
+			gkdgl_set_chain(NULL, 0, false, e, sizeof e);
 		}
 		return;
 	}
@@ -1010,7 +1019,7 @@ static void gl_osd(void)
 static void gl_present(const void *src, int w, int h, size_t pitch,
                        diatom_pixfmt fmt, diatom_rect dst)
 {
-	gkdgl_upload(src, w, h, pitch, fmt);
+	if (src != DIATOM_HW_FRAME) gkdgl_upload(src, w, h, pitch, fmt);   /* HW: hw_frame put it there */
 	g_gl_dst = dst;
 	gkdgl_draw(g_gl_w, g_gl_h, dst, false);
 	if (g_ov && diatom_port_now_us() < g_ov_until) {
@@ -1027,6 +1036,51 @@ static void gl_present(const void *src, int w, int h, size_t pitch,
 	pthread_mutex_lock(&g_flip_mx);
 	g_presented = true;
 	pthread_mutex_unlock(&g_flip_mx);
+}
+
+/* ---- HW render (plorpos-0spp.12) ---- */
+
+bool diatom_port_hw_supported(void) { return true; }
+
+void *diatom_port_hw_proc(const char *name) { return SDL_GL_GetProcAddress(name); }
+
+uintptr_t diatom_port_hw_fbo(void) { return g_hw_fbo; }
+
+void diatom_port_hw_down(void)
+{
+	if (!g_hw_on) return;
+	if (g_win) gkdgl_hw_down();
+	g_hw_fbo = 0;
+	g_hw_on = false;
+	/* The window goes as None would take it; a shader set keeps it. */
+	g_sh_dirty = true;
+	diatom_port_log(DIATOM_LOG_INFO, "hw: down");
+}
+
+bool diatom_port_hw_up(int w, int h, bool depth, bool stencil)
+{
+	char msg[128];
+	bool ok;
+
+	if (g_hw_on) diatom_port_hw_down();
+	if (!g_win && !gl_up()) return false;
+	ok = gkdgl_hw_up(w, h, depth, stencil, &g_hw_fbo);
+	snprintf(msg, sizeof msg, "hw: GLES FBO %dx%d%s%s, %s", w, h, depth ? " depth" : "",
+	         stencil ? " stencil" : "", ok ? "complete" : "INCOMPLETE");
+	diatom_port_log(ok ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, msg);
+	g_hw_on = ok;
+	if (!ok && g_sh_n == 0) gl_down();
+	return ok;
+}
+
+void diatom_port_hw_frame(int w, int h, bool bottom_left)
+{
+	if (g_hw_on && g_win) gkdgl_from_fbo(g_hw_fbo, w, h, bottom_left);
+}
+
+bool diatom_port_hw_read(uint8_t *rgba, int w, int h)
+{
+	return g_hw_on && g_win && gkdgl_read_frame(w, h, rgba);
 }
 
 void diatom_port_present_stop(diatom_park park_mode)
@@ -2052,6 +2106,10 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 
 	if (g_sh_dirty) shader_reconcile();
 	g_host_dst = dst;
+	if (src == DIATOM_HW_FRAME) {               /* plorpos-0spp.12: no fbdev maps */
+		if (g_win) gl_present(src, w, h, pitch, fmt, dst);
+		return;
+	}
 
 	/* A DS Overlay (diatom_port_ds_overlay): the stacked frame's big screen
 	 * is drawn as any frame into its rect, through the integer-row path, and
