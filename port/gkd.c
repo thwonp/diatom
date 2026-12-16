@@ -818,7 +818,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 		SDL_ShowWindow(g_window);
 		g_hidden = false;
 	}
-	if (src && w > 0 && h > 0) {
+	if (src && src != DIATOM_HW_FRAME && w > 0 && h > 0) {   /* HW: hw_frame put it there */
 		if (w != g_tex_w || h != g_tex_h || fmt != g_tex_fmt) {
 			char msg[96];
 			snprintf(msg, sizeof msg, "display: texture %dx%d %s", w, h,
@@ -849,6 +849,63 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	draw_overlay();
 	draw_osd();
 	SDL_GL_SwapWindow(g_window);
+}
+
+/* ---- HW render (plorpos-0spp.1) ----
+ * A GLES core draws into an FBO in this window's own context, and each frame
+ * is blitted onto the present texture (gkdgl_from_fbo). The Rotate only, so
+ * far: the GKD and the RG DS build this file too but are not verified
+ * (plorpos-0spp.1.6), and say no as before. */
+static unsigned g_hw_fbo;
+static bool     g_hw_on;
+
+bool diatom_port_hw_supported(void)
+{
+#if defined(DIATOM_PORT_ROTATE)
+	return g_gl != NULL;
+#else
+	return false;
+#endif
+}
+
+void *diatom_port_hw_proc(const char *name) { return SDL_GL_GetProcAddress(name); }
+
+uintptr_t diatom_port_hw_fbo(void) { return g_hw_fbo; }
+
+void diatom_port_hw_down(void)
+{
+	if (!g_hw_on) return;
+	SDL_GL_MakeCurrent(g_window, g_gl);
+	gkdgl_hw_down();
+	g_hw_fbo = 0;
+	g_hw_on = false;
+	diatom_port_log(DIATOM_LOG_INFO, "hw: down");
+}
+
+bool diatom_port_hw_up(int w, int h, bool depth, bool stencil)
+{
+	char msg[128];
+	bool ok;
+
+	if (g_hw_on) diatom_port_hw_down();
+	if (!g_gl) return false;
+	SDL_GL_MakeCurrent(g_window, g_gl);
+	ok = gkdgl_hw_up(w, h, depth, stencil, &g_hw_fbo);
+	snprintf(msg, sizeof msg, "hw: GLES FBO %dx%d%s%s, %s", w, h, depth ? " depth" : "",
+	         stencil ? " stencil" : "", ok ? "complete" : "INCOMPLETE");
+	diatom_port_log(ok ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, msg);
+	g_hw_on = ok;
+	return ok;
+}
+
+void diatom_port_hw_frame(int w, int h, bool bottom_left)
+{
+	if (g_hw_on) gkdgl_from_fbo(g_hw_fbo, w, h, bottom_left);
+}
+
+bool diatom_port_hw_read(uint8_t *rgba, int w, int h)
+{
+	return g_hw_on && gkdgl_read_frame(w, h, rgba);
 }
 
 size_t diatom_port_audio_write(const int16_t *frames, size_t n)
