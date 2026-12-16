@@ -3418,6 +3418,9 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
+			/* The launcher's shelf is on glass: the port must leave it be
+			 * (TortOS plorpos-0spp.1.9). */
+			setenv("DIATOM_RECYCLED", "1", 1);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));

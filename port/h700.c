@@ -1737,6 +1737,8 @@ void diatom_port_audio_get(char *out, size_t cap)
 
 bool diatom_port_init(diatom_port_caps *out)
 {
+	bool recycled;
+
 	gpu_recover();   /* a previous presenter that died with the GPU pinned */
 
 	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR);
@@ -1819,14 +1821,26 @@ bool diatom_port_init(diatom_port_caps *out)
 	if (g_vinfo.transp.length > 0)
 		g_opaque = ((1u << g_vinfo.transp.length) - 1) << g_vinfo.transp.offset;
 
+	/* A recycle (main.c) starts us while the launcher's shelf is on glass,
+	 * drawn into pages 0 and 1 - which it then only touches up where
+	 * something changes. A wipe or a pan here blacked the shelf until a key
+	 * press and left black holes in it after (TortOS plorpos-0spp.1.9). So
+	 * the display stays the launcher's: nothing is cleared or panned, and
+	 * the first present reads the page on glass and wipes each page before
+	 * its first use, as after any handover. Pan works: the process before
+	 * this one found out. */
+	recycled = getenv("DIATOM_RECYCLED") != NULL;
+	unsetenv("DIATOM_RECYCLED");
+	g_handed_over = recycled;
+
 	/* Opaque black, not memset zero: zero alpha is invisible, see g_opaque. */
-	clear_pages();
+	if (!recycled) clear_pages();
 
 	/* Start from a known page. The mailbox needs three pages - front, in
 	 * flight, drawing; fewer, or a refused pan, means single-buffered
 	 * drawing straight to glass: can tear, still works. */
 	g_vinfo.yoffset = 0;
-	if (ioctl(g_fb_fd, FBIOPAN_DISPLAY, &g_vinfo) != 0 || g_pages < 3) {
+	if ((!recycled && ioctl(g_fb_fd, FBIOPAN_DISPLAY, &g_vinfo) != 0) || g_pages < 3) {
 		g_pan_broken = true;
 		diatom_port_log(DIATOM_LOG_WARN, "fb0 pan or pages unavailable; single-buffered");
 	} else if (pthread_create(&g_flip_thread, NULL, flip_worker, NULL) != 0) {

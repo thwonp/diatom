@@ -1446,6 +1446,8 @@ void diatom_port_audio_get(char *out, size_t cap)
 
 bool diatom_port_init(diatom_port_caps *out)
 {
+	bool recycled;
+
 	gov_recover();
 
 	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR);
@@ -1493,8 +1495,16 @@ bool diatom_port_init(diatom_port_caps *out)
 	if (g_vinfo.transp.length > 0)
 		g_opaque = ((1u << g_vinfo.transp.length) - 1) << g_vinfo.transp.offset;
 
+	/* A recycle (main.c) starts us while the launcher's shelf is on glass in
+	 * pages 0 and 1, which it then only touches up where something changes:
+	 * a wipe or a pan here leaves it black (TortOS plorpos-0spp.1.9, found
+	 * on the H700). Nothing is cleared or panned; the first frame wipes every
+	 * page, as a mode change does. Pan works: the process before found out. */
+	recycled = getenv("DIATOM_RECYCLED") != NULL;
+	unsetenv("DIATOM_RECYCLED");
+
 	/* Opaque black, not memset zero: zero alpha is invisible, see g_opaque. */
-	clear_pages();
+	if (!recycled) clear_pages();
 
 	/* Start from a known page. The mailbox needs three pages - front, in
 	 * flight, drawing; fewer, or a refused pan, means single-buffered
@@ -1502,7 +1512,7 @@ bool diatom_port_init(diatom_port_caps *out)
 	g_vinfo.yoffset = 0;
 	/* Two pages (the Zero 40's fb0, TortOS plorpos-auv.4) flip too: present
 	 * waits for the flip in flight instead (see diatom_port_present). */
-	if (ioctl(g_fb_fd, FBIOPAN_DISPLAY, &g_vinfo) != 0 || g_pages < 2) {
+	if ((!recycled && ioctl(g_fb_fd, FBIOPAN_DISPLAY, &g_vinfo) != 0) || g_pages < 2) {
 		g_pan_broken = true;
 		diatom_port_log(DIATOM_LOG_WARN, "fb0 pan or pages unavailable; single-buffered");
 	} else if (pthread_create(&g_flip_thread, NULL, flip_worker, NULL) != 0) {
