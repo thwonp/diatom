@@ -289,12 +289,13 @@ __attribute__((weak)) void      diatom_port_hw_down(void) { }
 __attribute__((weak)) bool      diatom_port_hw_read(uint8_t *rgba, int w, int h) { (void)rgba; (void)w; (void)h; return false; }
 
 static struct retro_hw_render_callback g_hw;
-static bool g_hw_asked, g_hw_live;
+static bool g_hw_asked, g_hw_live, g_hw_taken;
 
 static uintptr_t hw_get_fb(void) { return diatom_port_hw_fbo(); }
 static retro_proc_address_t hw_get_proc(const char *sym) { return (retro_proc_address_t)diatom_port_hw_proc(sym); }
 
 bool diatom_env_hw_live(void) { return g_hw_live; }
+bool diatom_env_hw_taken(void) { bool v = g_hw_taken; g_hw_taken = false; return v; }
 bool diatom_env_hw_bottom_left(void) { return g_hw.bottom_left_origin; }
 
 /* After retro_load_game: the context the core asked for, then its reset. */
@@ -314,7 +315,7 @@ bool diatom_env_hw_start(diatom_core *c)
 		fprintf(stderr, "diatom: hw: no GLES context for the core\n");
 		return false;
 	}
-	g_hw_live = true;
+	g_hw_live = g_hw_taken = true;
 	fprintf(stderr, "diatom: hw: context %d v%u.%u, FBO %dx%d, %s origin\n", (int)g_hw.context_type,
 	        g_hw.version_major, g_hw.version_minor, w, h, g_hw.bottom_left_origin ? "bottom-left" : "top-left");
 	if (g_hw.context_reset) g_hw.context_reset();

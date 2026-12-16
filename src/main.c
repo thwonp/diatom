@@ -3108,8 +3108,13 @@ static long self_anon_kb(void)
 	fclose(f);
 	return kb;
 }
-static bool g_recycle;
 #endif
+/* A fresh process before the next game: the anon rule above (some ports), and
+ * on every port after a game that held a hardware context - Flycastrophe, run
+ * twice in one process, drew nothing the second time (no frame reached
+ * diatom), and such a core leaves its GL threads and pools behind besides;
+ * RetroArch reloads the core there too (TortOS plorpos-0spp.1.4). */
+static bool g_recycle;
 
 static int run_session(const diatom_session *sn)
 {
@@ -3294,11 +3299,7 @@ int main(int argc, char **argv)
 		 * holds only the cores actually played (TortOS plorpos-f1p.14). */
 		terminate_init();
 
-		while (!g_quit_requested && !g_terminate
-#ifdef DIATOM_RECYCLE_ANON_KB
-		       && !g_recycle
-#endif
-		       ) {
+		while (!g_quit_requested && !g_terminate && !g_recycle) {
 			diatom_msg m;
 			diatom_session sn;
 
@@ -3366,6 +3367,10 @@ int main(int argc, char **argv)
 			 * resident and several systems share one, so a value left
 			 * standing reaches the next game through the same core. */
 			diatom_options_clear_pending();
+			if (diatom_env_hw_taken()) {
+				fprintf(stderr, "diatom: recycle after a game with a hardware context\n");
+				g_recycle = true;
+			}
 #ifdef DIATOM_RECYCLE_ANON_KB
 			{
 				long kb = self_anon_kb();
@@ -3402,7 +3407,6 @@ int main(int argc, char **argv)
 	diatom_audio_tap_close();
 	diatom_port_shutdown();
 	free(g_frame);
-#ifdef DIATOM_RECYCLE_ANON_KB
 	if (g_recycle) {
 		/* The resolved path, not /proc/self/exe: exec'd through that link the
 		 * process is named "exe", and `pidof diatom` (launch.sh) loses it. */
@@ -3415,6 +3419,5 @@ int main(int argc, char **argv)
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));
 	}
-#endif
 	return 0;
 }

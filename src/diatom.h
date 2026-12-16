@@ -144,6 +144,7 @@ void diatom_env_pixfmt_settle(diatom_core *c);
 bool diatom_env_hw_start(diatom_core *c);
 void diatom_env_hw_stop(void);
 bool diatom_env_hw_live(void);
+bool diatom_env_hw_taken(void);   /* a context was made since the last call (plorpos-0spp.1.4) */
 bool diatom_env_hw_bottom_left(void);
 unsigned diatom_env_rotation(void);   /* quarter turns CCW the core asked for; 0 unless the port honours it */
 bool diatom_env_geometry_changed(void);
