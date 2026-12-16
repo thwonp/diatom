@@ -42,6 +42,10 @@ static size_t      g_frame_cap;
 static int         g_frame_w, g_frame_h;
 static size_t      g_frame_pitch;
 static bool        g_frame_fresh;
+/* A HW-render core's frame is on the GPU, not here: g_frame is read back from
+ * it only when something reads g_frame (frame_from_gpu), never per frame
+ * (plorpos-0spp.1.2). */
+static bool        g_frame_gpu;
 
 /* ADR-0020's state plane, defined below but reachable from the menu loop that
  * comes first. */
@@ -168,6 +172,35 @@ static bool show_overlay(const char *path, unsigned ms)
 	return true;
 }
 
+/* g_frame from the GPU, if a HW core's frame is only there (plorpos-0spp.1.2):
+ * one glReadPixels of the frame present shows, on demand. A failed read
+ * leaves it black rather than an older picture. */
+static void frame_from_gpu(void)
+{
+	const size_t n = (size_t)g_frame_w * (size_t)g_frame_h;
+	uint8_t *rgba;
+	size_t i;
+
+	if (!g_frame_gpu) return;
+	g_frame_gpu = false;
+	if (!g_frame || !n) return;
+	rgba = malloc(n * 4);
+	if (!rgba || !diatom_port_hw_read(rgba, g_frame_w, g_frame_h)) {
+		memset(g_frame, 0, g_frame_pitch * (size_t)g_frame_h);
+		free(rgba);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		const uint8_t *s = rgba + i * 4;
+
+		if (g_policy.pixfmt == DIATOM_PIX_RGB565)
+			((uint16_t *)g_frame)[i] = (uint16_t)(((s[0] >> 3) << 11) | ((s[1] >> 2) << 5) | (s[2] >> 3));
+		else
+			((uint32_t *)g_frame)[i] = (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2];
+	}
+	free(rgba);
+}
+
 /* The preview is the CORE'S frame, not the screen. Three reasons, none of
  * them taste: it is 8-30x smaller (a 256x224 frame against a 1024x768 panel),
  * it never contains the OSD bar or a menu, and it needs nothing from the port
@@ -185,6 +218,7 @@ static bool write_preview(const char *path)
 	size_t row = (size_t)w * 3, pad = (4 - (row & 3)) & 3;
 	unsigned int size = 54 + (unsigned int)((row + pad) * (size_t)h);
 
+	frame_from_gpu();
 	if (!g_frame || w <= 0 || h <= 0) return false;
 	f = fopen(path, "wb");
 	if (!f) return false;
@@ -531,8 +565,10 @@ void diatom_on_video(const void *data, unsigned w, unsigned h, size_t pitch)
 		g_frame_h = (int)h;
 		g_frame_pitch = (size_t)w * bpp;
 		g_frame_fresh = true;
+		g_frame_gpu = true;
 		return;
 	}
+	g_frame_gpu = false;
 	need = pitch * h;
 	if (need > g_frame_cap) {
 		void *p = realloc(g_frame, need);
@@ -1982,6 +2018,7 @@ static int run_session_inner(const diatom_session *sn)
 	g_frame_w = g_frame_h = 0;
 	g_frame_pitch = 0;
 	g_frame_fresh = false;
+	g_frame_gpu = false;
 
 	uint64_t st0 = diatom_port_now_us(), st1, st2, st3, st4;
 

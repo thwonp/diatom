@@ -140,7 +140,9 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
  *   proc       a GL entry point (get_proc_address)
  *   frame      w x h of what the core drew, onto the frame present shows;
  *              then present is called with src DIATOM_HW_FRAME
- *   down       the FBO gone, the context left to the port */
+ *   down       the FBO gone, the context left to the port
+ *   read       the last frame (w x h) back from the GPU as R,G,B,A bytes, top
+ *              row first, for a preview; on demand only (plorpos-0spp.1.2) */
 #define DIATOM_HW_FRAME ((const void *)1)
 bool      diatom_port_hw_supported(void);
 bool      diatom_port_hw_up(int w, int h, bool depth, bool stencil);
@@ -148,6 +150,7 @@ uintptr_t diatom_port_hw_fbo(void);
 void     *diatom_port_hw_proc(const char *name);
 void      diatom_port_hw_frame(int w, int h, bool bottom_left);
 void      diatom_port_hw_down(void);
+bool      diatom_port_hw_read(uint8_t *rgba, int w, int h);
 
 #ifdef DIATOM_PORT_PACED
 /* For a panel slower than the core (the H700's ~59.6 Hz). The host asks for

@@ -115,6 +115,7 @@ static int      g_ov_w, g_ov_h;
  * g_src, by a GLES3 blit; both loaded only when a core asks. */
 static void   *(*g_getproc)(const char *name);
 static unsigned g_src_fbo;
+static unsigned g_hw_fbo, g_hw_tex, g_hw_rb;   /* the core's own, gkdgl_hw_up */
 static void   (*p_glBlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned);
 static void   (*p_glBindVertexArray)(unsigned);
 
@@ -360,6 +361,7 @@ void gkdgl_shutdown(void)
 	memset(&g_fillp, 0, sizeof g_fillp);
 	g_ov_tex = 0;
 	if (g_src) p_glDeleteTextures(1, &g_src);
+	gkdgl_hw_down();
 	if (g_src_fbo) p_glDeleteFramebuffers(1, &g_src_fbo);
 	g_src_fbo = 0;
 	if (g_vbo) p_glDeleteBuffers(1, &g_vbo);
@@ -525,6 +527,69 @@ bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left)
 	                    GL_COLOR_BUFFER_BIT, GL_NEAREST);
 	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	return true;
+}
+
+/* The FBO a HW-render core draws into (plorpos-0spp.1): RGBA texture, plus
+ * DEPTH24_STENCIL8 if asked. One at a time; *fbo 0 when not complete. */
+
+void gkdgl_hw_down(void)
+{
+	void (*del_rb)(int, const unsigned *) = g_getproc
+		? (void (*)(int, const unsigned *))g_getproc("glDeleteRenderbuffers") : NULL;
+
+	if (g_hw_fbo) p_glDeleteFramebuffers(1, &g_hw_fbo);
+	if (g_hw_tex) p_glDeleteTextures(1, &g_hw_tex);
+	if (g_hw_rb && del_rb) del_rb(1, &g_hw_rb);
+	g_hw_fbo = g_hw_tex = g_hw_rb = 0;
+}
+
+bool gkdgl_hw_up(int w, int h, bool depth, bool stencil, unsigned *fbo)
+{
+	void (*gen_rb)(int, unsigned *) = (void (*)(int, unsigned *))g_getproc("glGenRenderbuffers");
+	void (*bind_rb)(unsigned, unsigned) = (void (*)(unsigned, unsigned))g_getproc("glBindRenderbuffer");
+	void (*rb_storage)(unsigned, unsigned, int, int) =
+		(void (*)(unsigned, unsigned, int, int))g_getproc("glRenderbufferStorage");
+	void (*fb_rb)(unsigned, unsigned, unsigned, unsigned) =
+		(void (*)(unsigned, unsigned, unsigned, unsigned))g_getproc("glFramebufferRenderbuffer");
+	unsigned st;
+
+	gkdgl_hw_down();
+	*fbo = 0;
+	if ((depth || stencil) && (!gen_rb || !bind_rb || !rb_storage || !fb_rb)) return false;
+	p_glGenTextures(1, &g_hw_tex);
+	p_glBindTexture(GL_TEXTURE_2D, g_hw_tex);
+	p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	p_glGenFramebuffers(1, &g_hw_fbo);
+	p_glBindFramebuffer(GL_FRAMEBUFFER, g_hw_fbo);
+	p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_hw_tex, 0);
+	if (depth || stencil) {
+		gen_rb(1, &g_hw_rb);
+		bind_rb(0x8D41 /* RENDERBUFFER */, g_hw_rb);
+		rb_storage(0x8D41, 0x88F0 /* DEPTH24_STENCIL8 */, w, h);
+		fb_rb(GL_FRAMEBUFFER, 0x821A /* DEPTH_STENCIL_ATTACHMENT */, 0x8D41, g_hw_rb);
+	}
+	st = p_glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	if (st != GL_FRAMEBUFFER_COMPLETE) { gkdgl_hw_down(); return false; }
+	*fbo = g_hw_fbo;
+	return true;
+}
+
+bool gkdgl_read_frame(int w, int h, uint8_t *rgba)
+{
+	bool ok;
+
+	if (!g_src_fbo || w != g_src_w || h != g_src_h) return false;
+	while (p_glGetError() != GL_NO_ERROR) { }
+	/* The frame texture is top row first, and so is GL's row 0 of it. */
+	p_glBindFramebuffer(GL_FRAMEBUFFER, g_src_fbo);
+	p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	p_glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	ok = p_glGetError() == GL_NO_ERROR;
+	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	return ok;
 }
 
 /* An offscreen target of w x h for this pass, made or remade as needed. */

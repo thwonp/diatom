@@ -286,6 +286,7 @@ __attribute__((weak)) uintptr_t diatom_port_hw_fbo(void) { return 0; }
 __attribute__((weak)) void     *diatom_port_hw_proc(const char *name) { (void)name; return NULL; }
 __attribute__((weak)) void      diatom_port_hw_frame(int w, int h, bool bl) { (void)w; (void)h; (void)bl; }
 __attribute__((weak)) void      diatom_port_hw_down(void) { }
+__attribute__((weak)) bool      diatom_port_hw_read(uint8_t *rgba, int w, int h) { (void)rgba; (void)w; (void)h; return false; }
 
 static struct retro_hw_render_callback g_hw;
 static bool g_hw_asked, g_hw_live;

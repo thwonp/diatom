@@ -871,7 +871,7 @@ static void (*g_glViewport)(int, int, int, int);
 static void (*g_glBindFramebuffer)(unsigned, unsigned);
 /* HW render (plorpos-0spp.1): the core's FBO, in the shader window's context. */
 static bool     g_hw_on;
-static unsigned g_hw_fbo, g_hw_tex, g_hw_rb;
+static unsigned g_hw_fbo;
 
 /* Whichever page the window left on glass becomes our front: the window pans
  * fb0 itself, in its own pages 0 and 1 (glswitch's layer log), and present and
@@ -1242,17 +1242,9 @@ uintptr_t diatom_port_hw_fbo(void) { return g_hw_fbo; }
 
 void diatom_port_hw_down(void)
 {
-	void (*del_fb)(int, const unsigned *) = (void (*)(int, const unsigned *))SDL_GL_GetProcAddress("glDeleteFramebuffers");
-	void (*del_tex)(int, const unsigned *) = (void (*)(int, const unsigned *))SDL_GL_GetProcAddress("glDeleteTextures");
-	void (*del_rb)(int, const unsigned *) = (void (*)(int, const unsigned *))SDL_GL_GetProcAddress("glDeleteRenderbuffers");
-
 	if (!g_hw_on) return;
-	if (g_win) {
-		if (g_hw_fbo && del_fb) del_fb(1, &g_hw_fbo);
-		if (g_hw_tex && del_tex) del_tex(1, &g_hw_tex);
-		if (g_hw_rb && del_rb) del_rb(1, &g_hw_rb);
-	}
-	g_hw_fbo = g_hw_tex = g_hw_rb = 0;
+	if (g_win) gkdgl_hw_down();
+	g_hw_fbo = 0;
 	g_hw_on = false;
 	gpu_pin(false);
 	/* The window goes as None would take it; a shader set keeps it. */
@@ -1262,56 +1254,29 @@ void diatom_port_hw_down(void)
 
 bool diatom_port_hw_up(int w, int h, bool depth, bool stencil)
 {
-#define GLP(type, name) __typeof__(type) f_##name = (__typeof__(type))SDL_GL_GetProcAddress(#name)
 	char msg[128];
+	bool ok;
 
 	if (g_hw_on) diatom_port_hw_down();
 	if (!g_win && !gl_up()) return false;
-	{
-		GLP(void (*)(int, unsigned *), glGenTextures);
-		GLP(void (*)(unsigned, unsigned), glBindTexture);
-		GLP(void (*)(unsigned, unsigned, int), glTexParameteri);
-		GLP(void (*)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *), glTexImage2D);
-		GLP(void (*)(int, unsigned *), glGenFramebuffers);
-		GLP(void (*)(unsigned, unsigned, unsigned, unsigned, int), glFramebufferTexture2D);
-		GLP(void (*)(int, unsigned *), glGenRenderbuffers);
-		GLP(void (*)(unsigned, unsigned), glBindRenderbuffer);
-		GLP(void (*)(unsigned, unsigned, int, int), glRenderbufferStorage);
-		GLP(void (*)(unsigned, unsigned, unsigned, unsigned), glFramebufferRenderbuffer);
-		GLP(unsigned (*)(unsigned), glCheckFramebufferStatus);
-		unsigned st;
-
-		if (!f_glGenTextures || !f_glGenFramebuffers || !f_glGenRenderbuffers || !g_glBindFramebuffer) return false;
-		f_glGenTextures(1, &g_hw_tex);
-		f_glBindTexture(0x0DE1 /* TEXTURE_2D */, g_hw_tex);
-		f_glTexParameteri(0x0DE1, 0x2801 /* MIN_FILTER */, 0x2601 /* LINEAR */);
-		f_glTexParameteri(0x0DE1, 0x2800 /* MAG_FILTER */, 0x2601);
-		f_glTexImage2D(0x0DE1, 0, 0x1908 /* RGBA */, w, h, 0, 0x1908, 0x1401 /* UNSIGNED_BYTE */, NULL);
-		f_glGenFramebuffers(1, &g_hw_fbo);
-		g_glBindFramebuffer(0x8D40 /* FRAMEBUFFER */, g_hw_fbo);
-		f_glFramebufferTexture2D(0x8D40, 0x8CE0 /* COLOR_ATTACHMENT0 */, 0x0DE1, g_hw_tex, 0);
-		if (depth || stencil) {
-			f_glGenRenderbuffers(1, &g_hw_rb);
-			f_glBindRenderbuffer(0x8D41 /* RENDERBUFFER */, g_hw_rb);
-			f_glRenderbufferStorage(0x8D41, 0x88F0 /* DEPTH24_STENCIL8 */, w, h);
-			f_glFramebufferRenderbuffer(0x8D40, 0x821A /* DEPTH_STENCIL_ATTACHMENT */, 0x8D41, g_hw_rb);
-		}
-		st = f_glCheckFramebufferStatus(0x8D40);
-		g_glBindFramebuffer(0x8D40, 0);
-		g_hw_on = true;
-		snprintf(msg, sizeof msg, "hw: GLES FBO %dx%d%s%s, %s", w, h, depth ? " depth" : "",
-		         stencil ? " stencil" : "", st == 0x8CD5 ? "complete" : "INCOMPLETE");
-		diatom_port_log(st == 0x8CD5 ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, msg);
-		if (st != 0x8CD5) { diatom_port_hw_down(); return false; }
-			gpu_pin(true);
-	}
+	ok = gkdgl_hw_up(w, h, depth, stencil, &g_hw_fbo);
+	snprintf(msg, sizeof msg, "hw: GLES FBO %dx%d%s%s, %s", w, h, depth ? " depth" : "",
+	         stencil ? " stencil" : "", ok ? "complete" : "INCOMPLETE");
+	diatom_port_log(ok ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, msg);
+	if (!ok) return false;
+	g_hw_on = true;
+	gpu_pin(true);
 	return true;
-#undef GLP
 }
 
 void diatom_port_hw_frame(int w, int h, bool bottom_left)
 {
 	if (g_hw_on && g_win) gkdgl_from_fbo(g_hw_fbo, w, h, bottom_left);
+}
+
+bool diatom_port_hw_read(uint8_t *rgba, int w, int h)
+{
+	return g_hw_on && g_win && gkdgl_read_frame(w, h, rgba);
 }
 
 void diatom_port_present_stop(diatom_park park_mode)

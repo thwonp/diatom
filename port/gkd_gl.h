@@ -43,6 +43,11 @@ bool gkdgl_set_chain(const gkdgl_pass *p, int n, bool final_linear,
 /* A HW-render core's frame (plorpos-0spp.1): w x h of `fbo`, copied onto
  * the frame texture as an upload would leave it, for gkdgl_draw. GLES 3. */
 bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left);
+/* The core's FBO, w x h, depth+stencil if asked (GL context current). */
+bool gkdgl_hw_up(int w, int h, bool depth, bool stencil, unsigned *fbo);
+void gkdgl_hw_down(void);
+/* That frame back as w x h R,G,B,A, top row first (plorpos-0spp.1.2). */
+bool gkdgl_read_frame(int w, int h, uint8_t *rgba);
 
 /* The frame, as the core left it. */
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt);
