@@ -38,8 +38,6 @@
  * session got "no free table" and ran on its own defaults, ignoring every
  * option the launcher sent (plorpos-a1r). */
 #define MAX_TABLES   DIATOM_MAX_RESIDENT
-#define MAX_OPTS    96      /* measured worst case is 40; headroom is cheap */
-#define MAX_PENDING 32
 
 typedef struct {
 	char        key[80];
@@ -74,10 +72,14 @@ static void own_strings(diatom_option *o, const char *desc,
 	o->nvalues = n;
 }
 
+/* Sized by what the core declares, not by a guess. A fixed 96 was "headroom"
+ * over a measured 40 until arqGBA declared 97 and lost its last option on
+ * every launch (plorpos-e44w). Grown only while a core declares, so the
+ * per-frame path is untouched; kept for good, like the table. */
 typedef struct {
 	const void   *owner;            /* the diatom_core this belongs to */
-	diatom_option opt[MAX_OPTS];
-	int           n;
+	diatom_option *opt;
+	int           n, cap;
 	bool          dirty;            /* a value changed since the core last asked */
 } diatom_option_table;
 
@@ -87,8 +89,8 @@ static diatom_option_table *g_active;
 /* Values named before the core has declared anything - the command line is
  * parsed long before retro_set_environment runs. Applied when definitions
  * arrive, so ordering does not matter to the caller. */
-static struct { char key[80], value[128]; } g_pending[MAX_PENDING];
-static int g_npending;
+static struct pending { char key[80], value[128]; } *g_pending;
+static int g_npending, g_pending_cap;
 
 static void log_(diatom_log_level lvl, const char *fmt, ...)
 {
@@ -96,6 +98,21 @@ static void log_(diatom_log_level lvl, const char *fmt, ...)
 	va_list ap;
 	va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
 	diatom_port_log(lvl, buf);
+}
+
+/* `arr` with room for element n: zero-filled, doubling. NULL only when out of
+ * memory, and then `arr` is untouched. */
+static void *room(void *arr, int n, int *cap, size_t size)
+{
+	int nc;
+	char *p;
+
+	if (n < *cap) return arr;
+	nc = *cap ? *cap * 2 : 32;
+	if (!(p = realloc(arr, (size_t)nc * size))) return NULL;
+	memset(p + (size_t)*cap * size, 0, (size_t)(nc - *cap) * size);
+	*cap = nc;
+	return p;
 }
 
 void diatom_options_bind(const void *owner)
@@ -153,13 +170,14 @@ static void apply_pending(diatom_option *o)
 
 static diatom_option *add(const char *key, const char *deflt)
 {
-	diatom_option *o;
+	diatom_option *o, *grown;
 
 	if (!g_active || !key || !*key) return NULL;
-	if (g_active->n >= MAX_OPTS) {
-		log_(DIATOM_LOG_WARN, "options: table full at %d, dropping %s", MAX_OPTS, key);
+	if (!(grown = room(g_active->opt, g_active->n, &g_active->cap, sizeof *grown))) {
+		log_(DIATOM_LOG_WARN, "options: out of memory at %d, dropping %s", g_active->n, key);
 		return NULL;
 	}
+	g_active->opt = grown;
 	o = &g_active->opt[g_active->n++];
 	free(o->pool);                  /* the slot's last declaration */
 	memset(o, 0, sizeof *o);
@@ -286,7 +304,8 @@ bool diatom_options_set(const char *key, const char *value)
 	 * for, and a launcher's setting worked exactly once per core per process.
 	 * Writing only the list, appended, leaked the other way - a launcher
 	 * stating its preferences before every launch added an entry each time and
-	 * was refused on the 33rd.
+	 * was refused on the 33rd. (The list grows now; it was a fixed 32, fewer
+	 * than the 48 per-system values the launcher can send - plorpos-e44w.)
 	 *
 	 * So: keyed, and dropped when a game ends by
 	 * diatom_options_clear_pending(). Intent survives the core re-declaring
@@ -298,7 +317,9 @@ bool diatom_options_set(const char *key, const char *value)
 		for (i = 0; i < g_npending; i++)
 			if (!strcmp(g_pending[i].key, key)) break;
 		if (i == g_npending) {
-			if (g_npending >= MAX_PENDING) return false;
+			struct pending *grown = room(g_pending, g_npending, &g_pending_cap, sizeof *grown);
+			if (!grown) return false;
+			g_pending = grown;
 			snprintf(g_pending[i].key, sizeof g_pending[0].key, "%s", key);
 			g_npending++;
 		}

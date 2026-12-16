@@ -16,7 +16,9 @@ static int failures;
 } while (0)
 
 void diatom_port_log(diatom_log_level lvl, const char *msg) { (void)lvl; (void)msg; }
-void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
+/* Counts the OPTION lines a menu would read. */
+static int option_lines;
+void diatom_proto_send(const char *fmt, ...) { if (!strncmp(fmt, "OPTION\t", 7)) option_lines++; }
 
 /* A core whose definitions die after declaring them, as melonDS DS's do (a
  * stack array, plorpos-3yv.51): built on the heap and freed, so ASan sees any
@@ -84,6 +86,39 @@ int main(void)
 		diatom_options_clear_pending();
 		diatom_options_define_v1(v1);
 		CHECK(!strcmp(diatom_options_get("v1_opt"), "disabled"), "a v1 option starts at its default");
+	}
+
+	/* More options than any fixed table held: arqGBA declares 97 and a table
+	 * of 96 dropped its last one on every launch (plorpos-e44w). Each one is
+	 * declared, listed, and takes a value - sent before the declaration, as
+	 * the launcher does, and after it, as the menu does. */
+	{
+		enum { N = 200 };
+		static struct retro_core_option_v2_definition d[N + 1];
+		static char keys[N][16];
+		int k, before = 0, after = 0, applied = 0;
+
+		for (k = 0; k < N; k++) {
+			snprintf(keys[k], sizeof keys[k], "big_%03d", k);
+			d[k].key = keys[k]; d[k].desc = "Many";
+			d[k].values[0].value = "off"; d[k].values[1].value = "on";
+			d[k].default_value = "off";
+		}
+		diatom_options_bind(&owners[3]);
+		for (k = 0; k < N; k++) before += diatom_options_set(keys[k], "on");
+		diatom_options_define_v2(&(struct retro_core_options_v2){ NULL, d });
+		CHECK(before == N, "every value sent before the declaration is kept");
+		CHECK(diatom_options_count() == N, "a core with 200 options keeps all of them");
+		for (k = 0; k < N; k++) applied += diatom_options_get(keys[k]) && !strcmp(diatom_options_get(keys[k]), "on");
+		CHECK(applied == N, "every early value applies");
+		for (k = 0; k < N; k++) after += diatom_options_set(keys[k], "off");
+		CHECK(after == N, "every option takes a value after the declaration");
+		CHECK(diatom_options_get(keys[N - 1]) && !strcmp(diatom_options_get(keys[N - 1]), "off"),
+		      "the last option reads back what was set");
+		option_lines = 0;
+		diatom_options_emit();
+		CHECK(option_lines == N, "OPTIONS lists every one");
+		diatom_options_clear_pending();
 	}
 
 	if (failures) { printf("%d check(s) failed\n", failures); return 1; }
