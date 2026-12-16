@@ -24,6 +24,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 
 #include "diatom.h"
 
@@ -166,6 +167,44 @@ static const int16_t *quieten(const int16_t *in, size_t n)
 	return g_quiet_buf;
 }
 
+/* A full queue in plain play means the core made audio faster than real time: Flycast with threaded rendering runs
+ * its CPU unpaced through stretches with no picture (disc loads), five 20 ms render waits a run, and handed over ~2x
+ * real time in each (plorpos-0spp.11.1: 55-69k frames dropped per 80 s on the H700). It expects the frontend to block
+ * here, as RetroArch's audio sync does, and blocking holds its CPU to real time. So wait for the sink, as long as it is
+ * draining: never in fast-forward or rewind, never on a queue that is not full (a port with no sink reports 0), and a
+ * sink that takes nothing for 100 ms ends the waits until the queue has room again. Steady play never gets here
+ * (rate control holds the queue near half): one comparison per push. */
+#define WAIT_STEP_US   2000
+#define WAIT_STUCK_US  100000
+#define WAIT_MAX_US    250000
+
+static bool     g_sink_stuck;
+static uint64_t g_waited_us;   /* time spent waiting for the sink this session */
+uint64_t diatom_audio_waited_us(void) { return g_waited_us; }
+
+static size_t wait_for_room(const int16_t *f, size_t n)
+{
+	size_t took = 0, q, q_last;
+	unsigned waited = 0, idle = 0;
+	struct timespec ts = { 0, WAIT_STEP_US * 1000L };
+
+	if (g_state & (DIATOM_AUDIO_ST_REWIND | DIATOM_AUDIO_ST_FF) || g_capacity <= 0) return 0;
+	q_last = diatom_port_audio_queued();
+	if (q_last < (size_t)g_capacity) { g_sink_stuck = false; return 0; }
+	if (g_sink_stuck) return 0;
+	while (took < n && waited < WAIT_MAX_US) {
+		nanosleep(&ts, NULL);
+		waited += WAIT_STEP_US;
+		took += diatom_port_audio_write(f + took * 2, n - took);
+		q = diatom_port_audio_queued();
+		if (q < q_last) idle = 0;
+		else if ((idle += WAIT_STEP_US) >= WAIT_STUCK_US) { g_sink_stuck = true; break; }
+		q_last = q;
+	}
+	g_waited_us += waited;
+	return took;
+}
+
 static void push(const int16_t *f, size_t n)
 {
 	size_t i, took;
@@ -184,6 +223,7 @@ static void push(const int16_t *f, size_t n)
 
 	if (g_tap_out) fwrite(f, sizeof(int16_t) * 2, n, g_tap_out);
 	took = diatom_port_audio_write(f, n);
+	if (took < n) took += wait_for_room(f + took * 2, n - took);
 	if (took < n) { g_dropped += (uint64_t)(n - took); g_dropped_by[g_state] += (uint64_t)(n - took); }
 }
 
@@ -258,6 +298,8 @@ void diatom_audio_configure(double src_rate, int dst_rate, int capacity_frames)
 	g_dropped    = 0;
 	memset(g_dropped_by, 0, sizeof g_dropped_by);
 	g_ff_discarded = 0;
+	g_waited_us  = 0;
+	g_sink_stuck = false;
 	g_peak       = 0;
 	g_nonzero    = 0;
 	g_total      = 0;
