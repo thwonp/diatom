@@ -17,6 +17,7 @@
 #include "cheevos.h"
 #include "diatom.h"
 #include "stylus.h"
+#include "dpadstick.h"
 
 static bool g_throttle_ff, g_throttle_rewind;   /* diatom_env_set_throttle's, for GET_THROTTLE_STATE */
 static bool g_video_shown = true;               /* diatom_env_set_video's, for GET_AUDIO_VIDEO_ENABLE */
@@ -1032,6 +1033,10 @@ static int16_t cb_input_state(unsigned port, unsigned device,
 	/* The raw sticks, for a core that reads them (DSperate's CPAD patches). */
 	if (port == 0 && device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
 		int16_t v[4] = { 0, 0, 0, 0 };
+
+		/* D-pad as Stick (dpadstick.h): the d-pad is the left stick. */
+		if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT && dps_on())
+			return id <= RETRO_DEVICE_ID_ANALOG_Y ? dps_axis(id) : 0;
 
 		if (!diatom_port_sticks(&v[0], &v[1], &v[2], &v[3])) return 0;
 		if (id == RETRO_DEVICE_ID_ANALOG_X) return v[index * 2];

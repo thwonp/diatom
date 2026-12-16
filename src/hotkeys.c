@@ -88,6 +88,7 @@ static hk_action hk_action_from_name(const char *s)
 	if (!strcmp(s, "blow"))      return HK_BLOW;
 	if (!strcmp(s, "fftoggle"))  return HK_FFTOGGLE;
 	if (!strcmp(s, "savequit"))  return HK_SAVEQUIT;
+	if (!strcmp(s, "dpadstick")) return HK_DPADSTICK;
 	return HK_NONE;
 }
 
