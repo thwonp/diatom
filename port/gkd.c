@@ -853,18 +853,18 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 
 /* ---- HW render (plorpos-0spp.1) ----
  * A GLES core draws into an FBO in this window's own context, and each frame
- * is blitted onto the present texture (gkdgl_from_fbo). The Rotate only, so
- * far: the GKD and the RG DS build this file too but are not verified
- * (plorpos-0spp.1.6), and say no as before. */
+ * is blitted onto the present texture (gkdgl_from_fbo). The Rotate and the GKD
+ * (plorpos-0spp.1.6; no rotation, the present path is the same). The RG DS
+ * builds this file too, with two windows, and says no as before. */
 static unsigned g_hw_fbo;
 static bool     g_hw_on;
 
 bool diatom_port_hw_supported(void)
 {
-#if defined(DIATOM_PORT_ROTATE)
-	return g_gl != NULL;
-#else
+#if defined(DIATOM_PORT_RGDS)
 	return false;
+#else
+	return g_gl != NULL;
 #endif
 }
 
