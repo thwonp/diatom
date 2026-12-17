@@ -34,6 +34,7 @@
 #include "hotkeys.h"
 #include "shot.h"
 #include "stylus.h"
+#include "dpadstick.h"
 #include "rewind.h"
 
 /* --- the frame the core last handed us ----------------------------------- */
@@ -1415,7 +1416,18 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 		case HK_BLOW:   if (buttons & bit) blow_held = true;   break;
 		case HK_FFTOGGLE: if (pressed & bit) g_ff_toggled = !g_ff_toggled; break;
 		case HK_SAVEQUIT: if (pressed & bit) g_hk_quit = true; break;
-		case HK_STYLUSMODE: if (pressed & bit) sty_toggle(); break;
+		/* Said to the launcher, which owns the words and the font: it
+		 * answers with an OVERLAY notice (plorpos-0spp.21). */
+		case HK_STYLUSMODE:
+			if (pressed & bit)
+				diatom_proto_send("TOGGLE\tname=stylusmode\ton=%d", sty_toggle() ? 1 : 0);
+			break;
+		case HK_DPADSTICK:
+			if (pressed & bit) {
+				dps_toggle();
+				diatom_proto_send("TOGGLE\tname=dpadstick\ton=%d", dps_on() ? 1 : 0);
+			}
+			break;
 		case HK_SAVESTATE:
 			/* The state's card gets its picture with it, so it shows what
 			 * the save holds (TortOS plorpos-rgds.43). */
@@ -1469,6 +1481,12 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 		if (sty_active())
 			mask |= (0xFu << first);
 	}
+	/* D-pad as Stick (dpadstick.h): the d-pad is the left stick's, and the
+	 * game does not see it as a d-pad. */
+	dps_dirs(((buttons >> DIATOM_BTN_UP) & 1 ? DPS_UP : 0) | ((buttons >> DIATOM_BTN_DOWN) & 1 ? DPS_DOWN : 0)
+	       | ((buttons >> DIATOM_BTN_LEFT) & 1 ? DPS_LEFT : 0) | ((buttons >> DIATOM_BTN_RIGHT) & 1 ? DPS_RIGHT : 0));
+	if (dps_on())
+		mask |= 0xFu << DIATOM_BTN_UP;
 
 	return mask;
 }
@@ -2226,6 +2244,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * after RUN, on the same terms turbo's SETMAP already is. */
 	hotkeys_reset();
 	sty_reset();
+	dps_reset();
 	g_hotkey_ff_active = g_hotkey_rewind_active = false;
 
 	/* Idle reporting belongs to this game, and this game has not asked yet.

@@ -27,7 +27,7 @@ void sty_reset(void)
 	g_last_us = 0;
 }
 
-void sty_toggle(void) { g_mode = !g_mode; }
+bool sty_toggle(void) { return g_mode = !g_mode; }
 
 void sty_screen(bool bottom_shown, int w, int h)
 {

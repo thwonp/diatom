@@ -30,10 +30,11 @@ typedef enum { HK_NONE = 0, HK_FF, HK_REWIND, HK_SAVESTATE, HK_LOADSTATE, HK_SCR
                                * "swapback", Screen Layout <- until then, names it too so a key bound to that keeps working */,
                HK_BLOW  /* held: noise into the mic, a breath (TortOS plorpos-6ei.3) */,
                HK_FFTOGGLE /* Fast Forward (Toggle): a press turns FF on, the next off; HK_FF is the held one (TortOS plorpos-73b) */,
-               HK_SAVEQUIT /* Save and Quit: the game ends as a launcher's STOP ends it, exit state written (TortOS plorpos-5tm.3) */ } hk_action;
+               HK_SAVEQUIT /* Save and Quit: the game ends as a launcher's STOP ends it, exit state written (TortOS plorpos-5tm.3) */,
+               HK_DPADSTICK /* D-pad as Stick: the d-pad as the left stick, on and off (dpadstick.h, TortOS plorpos-0spp.21) */ } hk_action;
 
-/* Bindings in one spec: a DS shelf can bind every action (13 with HK_SAVEQUIT). */
-#define HK_MAX 13
+/* Bindings in one spec: a DS shelf can bind every action (13 with HK_SAVEQUIT), and D-pad as Stick makes 14. */
+#define HK_MAX 14
 
 /* Whole-string validate-then-apply, the same shape as diatom_input_set_map:
  * a spec that is half garbage is refused whole rather than applying the good
