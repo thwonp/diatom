@@ -2220,6 +2220,11 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 		return;
 	}
 
+	/* A run's first frame: since the last stop, or since a recycle's init,
+	 * the launcher has panned its own pages 0 and 1, so the page on glass is
+	 * read here and never drawn into (TortOS plorpos-0spp.1.9). */
+	if (!g_presented) gl_sync_front();
+
 	/* Pick a page holding no role. If every page is spoken for - the panel is
 	 * consuming slower than the core produces - steal the pending one: the
 	 * thread has not started panning it, so overwriting it just replaces a
