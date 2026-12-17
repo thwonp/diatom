@@ -263,6 +263,21 @@ send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\tresume={st}\texit_state={st}\
 got = drain(3.0)
 check_that("resume path accepted, game reaches RUNNING",
            "RUNNING" in got and not any(l.startswith("ERROR") for l in got), got)
+# State format 2 = LZ4 body; format 1 (raw, every state written before
+# plorpos-0spp.22) must still load, and a cut-short state must be refused.
+import struct
+raw = pathlib.Path(st).read_bytes()
+ver, payload = struct.unpack_from("<II", raw, 8)
+check("exit state is format 2 (LZ4)", ver, 2)
+old, cut = f"{tmp}/old.state", f"{tmp}/cut.state"
+pathlib.Path(old).write_bytes(raw[:8] + struct.pack("<II", 1, payload) + raw[16:112] + bytes(payload))
+pathlib.Path(cut).write_bytes(raw[:112 + (len(raw) - 112) // 2])
+send(f"LOAD\tpath={old}")
+got = drain()
+check_that("a format 1 (raw) state still loads", f"LOADED\tpath={old}" in got, got)
+send(f"LOAD\tpath={cut}")
+check("a truncated format 2 state is refused", drain(),
+      [f"ERROR\tcode=state_rejected\tmsg={cut}"])
 # pause writes the preview BEFORE announcing PAUSED - the order is the contract
 before = pathlib.Path(pv).stat().st_mtime_ns
 send("STOP"); drain(2.0)

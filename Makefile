@@ -78,7 +78,7 @@ RC_CFLAGS := -std=gnu11 -O2 -MMD -MP -DRC_DISABLE_LUA \
              -I$(RC_DIR)/include -I$(RC_DIR)/src
 $(RC_OBJ): CFLAGS := $(RC_CFLAGS)
 
-# lz4 (vendor/lz4/README.md): the rewind ring's compressor. Same terms as
+# lz4 (vendor/lz4/README.md): the rewind ring's and the state files' compressor. Same terms as
 # rcheevos above - compiled on its own flags, never patched.
 LZ4_DIR := vendor/lz4
 LZ4_OBJ := $(BUILD)/$(LZ4_DIR)/lz4.o
