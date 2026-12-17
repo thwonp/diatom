@@ -1416,8 +1416,18 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 		case HK_BLOW:   if (buttons & bit) blow_held = true;   break;
 		case HK_FFTOGGLE: if (pressed & bit) g_ff_toggled = !g_ff_toggled; break;
 		case HK_SAVEQUIT: if (pressed & bit) g_hk_quit = true; break;
-		case HK_STYLUSMODE: if (pressed & bit) sty_toggle(); break;
-		case HK_DPADSTICK:  if (pressed & bit) dps_toggle(); break;
+		/* Said to the launcher, which owns the words and the font: it
+		 * answers with an OVERLAY notice (plorpos-0spp.21). */
+		case HK_STYLUSMODE:
+			if (pressed & bit)
+				diatom_proto_send("TOGGLE\tname=stylusmode\ton=%d", sty_toggle() ? 1 : 0);
+			break;
+		case HK_DPADSTICK:
+			if (pressed & bit) {
+				dps_toggle();
+				diatom_proto_send("TOGGLE\tname=dpadstick\ton=%d", dps_on() ? 1 : 0);
+			}
+			break;
 		case HK_SAVESTATE:
 			/* The state's card gets its picture with it, so it shows what
 			 * the save holds (TortOS plorpos-rgds.43). */

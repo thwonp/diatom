@@ -31,7 +31,7 @@ const char *sty_source_name(void);
 
 /* A new game: mode off, cursor unplaced. */
 void sty_reset(void);
-void sty_toggle(void);
+bool sty_toggle(void);   /* the new state */
 /* Whether the bottom screen is the one shown, and its size in pixels. Stylus
  * Mode only acts then: the d-pad stays a d-pad on the top screen, where there
  * is no cursor to see. */
