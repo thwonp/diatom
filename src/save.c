@@ -30,6 +30,7 @@
 
 #include "cheevos.h"
 #include "diatom.h"
+#include "lz4.h"
 
 /* What a hard power cut or a crash can cost, at most. Was 1 s, which games
  * that use battery RAM as work RAM (Final Fantasy, Kirby's Adventure) turned
@@ -41,7 +42,14 @@
 #define WRITE_INTERVAL_US 60000000
 
 #define STATE_MAGIC   "DIATOMST"
-#define STATE_VERSION 1u
+/* 2: the payload is one LZ4 block running to the end of the file, `payload`
+ * still the core's own size. 1, raw, is still read. Written compressed because
+ * the Brick's card is sync-mounted vfat and a full 40 MB exit state cost
+ * 41-54 s there, a new file's bytes going out at ~1 MB/s (the KILL is at 30 s,
+ * so the state was lost). The same states are 5% (PSP) and 16% (Dreamcast) of
+ * that under LZ4, which is ~90 ms on the A53 (plorpos-0spp.22). */
+#define STATE_VERSION     2u
+#define STATE_VERSION_RAW 1u
 
 /* Written ahead of the payload so a state from a core that has since changed
  * is refused with a message rather than fed to it. Fixed-width and packed by
@@ -388,9 +396,26 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 		free(buf);
 		return NULL;
 	}
+	*payload = n;
+
+	/* Compressed into a second buffer: if that cannot be had, or LZ4 fails,
+	 * the raw state is still a good state. */
+	{
+		int      bound = n <= LZ4_MAX_INPUT_SIZE ? LZ4_compressBound((int)n) : 0;
+		uint8_t *z = bound ? malloc(sizeof h + (size_t)bound) : NULL;
+		int      zn = z ? LZ4_compress_default((const char *)buf + sizeof h,
+		                                       (char *)z + sizeof h, (int)n, bound) : 0;
+		if (zn > 0) {
+			free(buf);
+			buf = z;
+			n = (size_t)zn;
+		} else {
+			free(z);
+			h.version = STATE_VERSION_RAW;
+		}
+	}
 	memcpy(buf, &h, sizeof h);
 	*total = sizeof h + n;
-	*payload = n;
 	return buf;
 }
 
@@ -405,7 +430,8 @@ static void *lazy_write(void *arg)
 {
 	(void)arg;
 	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total))
-		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes to %s", g_lz.payload, g_lz.path);
+		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
+		      g_lz.payload, g_lz.total, g_lz.path);
 	free(g_lz.buf);
 	g_lz.buf = NULL;
 	return NULL;
@@ -448,7 +474,8 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	ok = write_atomic(path, buf, total);
 	free(buf);
-	if (ok) logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes to %s", payload, path);
+	if (ok) logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
+	              payload, total, path);
 	return ok;
 }
 
@@ -509,8 +536,9 @@ bool diatom_state_load(diatom_core *c, const char *path)
 {
 	struct state_header h;
 	struct retro_system_info si;
-	uint8_t *buf;
+	uint8_t *buf, *z = NULL;
 	FILE    *f;
+	long     zn = 0;
 	bool     ok;
 
 	if (!c->unserialize || !path) return false;
@@ -520,7 +548,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 
 	if (fread(&h, 1, sizeof h, f) != sizeof h ||
 	    memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
-	    h.version != STATE_VERSION) {
+	    (h.version != STATE_VERSION && h.version != STATE_VERSION_RAW)) {
 		logf_(DIATOM_LOG_WARN, "state: %s is not a Diatom state", path);
 		fclose(f);
 		return false;
@@ -544,12 +572,27 @@ bool diatom_state_load(diatom_core *c, const char *path)
 
 	buf = malloc(h.payload);
 	if (!buf) { fclose(f); return false; }
-	if (fread(buf, 1, h.payload, f) != h.payload) {
-		logf_(DIATOM_LOG_WARN, "state: %s is truncated", path);
-		free(buf); fclose(f);
+	if (h.version == STATE_VERSION) {
+		/* The block is the rest of the file. */
+		if (fseek(f, 0, SEEK_END) == 0) zn = ftell(f) - (long)sizeof h;
+		if (zn > 0 && zn <= LZ4_MAX_INPUT_SIZE &&
+		    fseek(f, (long)sizeof h, SEEK_SET) == 0 && (z = malloc((size_t)zn)) &&
+		    fread(z, 1, (size_t)zn, f) == (size_t)zn &&
+		    h.payload <= (uint32_t)INT32_MAX &&
+		    LZ4_decompress_safe((const char *)z, (char *)buf, (int)zn,
+		                        (int)h.payload) == (int)h.payload)
+			ok = true;
+		else
+			ok = false;
+		free(z);
+	} else
+		ok = fread(buf, 1, h.payload, f) == h.payload;
+	fclose(f);
+	if (!ok) {
+		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
+		free(buf);
 		return false;
 	}
-	fclose(f);
 
 	ok = c->unserialize(buf, h.payload);
 	free(buf);
