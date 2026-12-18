@@ -1,0 +1,221 @@
+/* SPDX-License-Identifier: MIT */
+/* Cross-version state loading (src/save.c, STATE_COMPAT): against a fake core
+ * that records what it was handed. Covers the header decision (same version,
+ * refused mismatch, allowlisted mismatch), the size window, rollback after a
+ * refused load, the toast line, and the `.loading` marker's whole life - set
+ * during the attempt, gone after it, and acted on at the next start when the
+ * attempt never returned (a forked child dies inside unserialize). */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "diatom.h"
+#include "cheevos.h"
+#include "lz4.h"
+
+static int failures;
+#define CHECK(cond, ...) do { if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); \
+	printf("\n        at %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+/* ---- what save.c links against ------------------------------------------- */
+static char g_proto[256];
+static int  g_resets, g_cheevo_resets;
+void diatom_port_log(diatom_log_level l, const char *m) { (void)l; (void)m; }
+void diatom_disk_close(diatom_core *c) { (void)c; }
+void diatom_cheevos_runtime_reset(void) { g_cheevo_resets++; }
+void diatom_proto_send(const char *fmt, ...)
+{
+	va_list ap; va_start(ap, fmt); vsnprintf(g_proto, sizeof g_proto, fmt, ap); va_end(ap);
+}
+
+/* ---- the fake core -------------------------------------------------------- */
+#define SZ 1000
+static const char *g_name = "PokeDaisy", *g_ver = "1.7.0-beta-desktop";
+static uint8_t g_mem[SZ];          /* the "machine" */
+static size_t  g_size = SZ;
+static bool    g_accept = true, g_corrupt_on_refuse;
+static bool    g_crash_inside;     /* _exit() from inside unserialize */
+static bool    g_marker_seen;      /* the marker existed during unserialize */
+static bool    g_serialize_fails;
+static char    g_marker_path[1200];
+static int     g_unserializes;
+
+static void c_info(struct retro_system_info *i)
+{
+	memset(i, 0, sizeof *i);
+	i->library_name = g_name; i->library_version = g_ver;
+}
+static void   c_reset(void) { g_resets++; memset(g_mem, 0, SZ); }
+static size_t c_size(void) { return g_size; }
+static bool   c_ser(void *d, size_t n) { if (g_serialize_fails || n < SZ) return false; memcpy(d, g_mem, SZ); return true; }
+static bool   c_unser(const void *d, size_t n)
+{
+	g_unserializes++;
+	if (g_marker_path[0]) g_marker_seen = access(g_marker_path, F_OK) == 0;
+	if (g_crash_inside) _exit(42);
+	if (!g_accept && g_unserializes % 2 == 1) {          /* the attempt, not the rollback */
+		if (g_corrupt_on_refuse) memset(g_mem, 0xEE, SZ);  /* a partial write */
+		return false;
+	}
+	if (n != SZ) return false;
+	memcpy(g_mem, d, SZ);
+	return true;
+}
+static bool c_unser_never(const void *d, size_t n) { (void)d; (void)n; g_unserializes++; return false; }
+static diatom_core g_core;
+
+/* ---- helpers -------------------------------------------------------------- */
+struct hdr { char magic[8]; uint32_t version, payload; char name[64], ver[32]; };
+
+static char g_dir[256], g_state[300], g_unload[320];
+
+static void put_state(const char *name, const char *ver, uint32_t payload, uint8_t fill)
+{
+	struct hdr h; uint8_t *p = malloc(payload ? payload : 1);
+	FILE *f = fopen(g_state, "wb");
+	memset(&h, 0, sizeof h);
+	memcpy(h.magic, "DIATOMST", 8); h.version = 1; h.payload = payload;   /* raw */
+	snprintf(h.name, sizeof h.name, "%s", name); snprintf(h.ver, sizeof h.ver, "%s", ver);
+	memset(p, fill, payload);
+	fwrite(&h, sizeof h, 1, f); fwrite(p, 1, payload, f); fclose(f); free(p);
+}
+
+/* Format 2: the payload as one LZ4 block to the end of the file. */
+static void put_state_lz4(const char *name, const char *ver, uint32_t payload, uint8_t fill)
+{
+	struct hdr h; uint8_t *p = malloc(payload), *z = malloc(LZ4_compressBound(payload));
+	int zn; FILE *f = fopen(g_state, "wb");
+	memset(&h, 0, sizeof h);
+	memcpy(h.magic, "DIATOMST", 8); h.version = 2; h.payload = payload;
+	snprintf(h.name, sizeof h.name, "%s", name); snprintf(h.ver, sizeof h.ver, "%s", ver);
+	memset(p, fill, payload);
+	zn = LZ4_compress_default((char *)p, (char *)z, payload, LZ4_compressBound(payload));
+	fwrite(&h, sizeof h, 1, f); fwrite(z, 1, zn, f); fclose(f); free(p); free(z);
+}
+
+static void fresh(void)
+{
+	memset(g_mem, 0x11, SZ);
+	g_name = "PokeDaisy"; g_ver = "1.7.0-beta-desktop";
+	g_size = SZ; g_accept = true; g_corrupt_on_refuse = false; g_crash_inside = false;
+	g_serialize_fails = false; g_marker_seen = false; g_unserializes = 0; g_resets = 0;
+	g_cheevo_resets = 0; g_proto[0] = 0;
+	unlink(g_state); unlink(g_unload);
+	snprintf(g_marker_path, sizeof g_marker_path, "%s.loading", g_state);
+	unlink(g_marker_path);
+}
+static bool mem_is(uint8_t v) { for (int i = 0; i < SZ; i++) if (g_mem[i] != v) return false; return true; }
+static bool exists(const char *p) { return access(p, F_OK) == 0; }
+
+int main(void)
+{
+	snprintf(g_dir, sizeof g_dir, "/tmp/diatom-statecompat-%d", (int)getpid());
+	mkdir(g_dir, 0755);
+	snprintf(g_state, sizeof g_state, "%s/g.auto.state", g_dir);
+	snprintf(g_unload, sizeof g_unload, "%s.unloadable", g_state);
+	g_core.get_system_info = c_info; g_core.reset = c_reset;
+	g_core.serialize_size = c_size; g_core.serialize = c_ser; g_core.unserialize = c_unser;
+
+	/* 1. same core, same version: loaded as always, no marker, no snapshot. */
+	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x22);
+	CHECK(diatom_state_load(&g_core, g_state), "same version loads");
+	CHECK(mem_is(0x22) && g_unserializes == 1 && !g_marker_seen && g_cheevo_resets == 1, "plain load: one unserialize, no marker");
+
+	/* 2. what is still refused, and the core never sees it, no notice (as today). */
+	fresh(); put_state("OtherCore", "0.3", SZ, 0x22);
+	CHECK(!diatom_state_load(&g_core, g_state), "another core's name: refused");
+	CHECK(g_unserializes == 0 && mem_is(0x11) && !g_proto[0], "refused: core untouched, no notice");
+	fresh(); g_name = "arqGBA"; g_ver = "2.4"; put_state("armGBA", "1.6", SZ, 0x22); g_name = "PokeDaisy";
+	g_name = "armGBA"; g_ver = "1.6"; put_state("arqGBA", "2.4", SZ, 0x22);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "alias is one way: arqGBA state in armGBA refused");
+	fresh(); g_name = "PPSSPP"; g_ver = "1.20"; put_state("PPSSPP", "1.19", SZ, 0x22);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0], "opted-out core (PPSSPP): refused as today");
+	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x22); g_name = "PokeDaisy";
+	CHECK(diatom_state_load(&g_core, g_state) && !g_marker_seen, "same version still the plain path");
+
+	/* 3. another version of the same core is tried: marker present during, gone after. */
+	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x33);
+	CHECK(diatom_state_load(&g_core, g_state), "0.3 state loads in 1.7.0-beta-desktop");
+	CHECK(mem_is(0x33) && g_unserializes == 1, "state is in the machine");
+	CHECK(g_marker_seen, "marker existed while the core was loading");
+	CHECK(!exists(g_marker_path), "marker removed after success");
+	CHECK(!g_proto[0] && g_cheevo_resets == 1, "no notice on success, achievements reset as for any load");
+
+	/* 4. the core refuses (leaving a partial write): rolled back, notice sent, marker gone, game goes on. */
+	fresh(); g_accept = false; g_corrupt_on_refuse = true; put_state("PokeDaisy", "0.3", SZ, 0x44);
+	CHECK(!diatom_state_load(&g_core, g_state), "refusal propagates");
+	CHECK(mem_is(0x11), "machine rolled back to the running game (partial write undone)");
+	CHECK(g_unserializes == 2 && g_resets == 0, "one attempt + one rollback, no reset");
+	CHECK(!exists(g_marker_path), "marker removed after a clean failure");
+	CHECK(!strncmp(g_proto, "NOTICE\tcode=state_compat_failed\tpath=", 36), "toast line sent: %s", g_proto);
+	CHECK(exists(g_state) && g_cheevo_resets == 0, "state file kept; no achievement reset on failure");
+
+	/* 5. size gate: exact for a core not listed as variable-size, a window for one that is. */
+	fresh(); g_name = "Plain"; put_state("Plain", "1", SZ - 1, 0x55);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "unlisted core, one byte off: not tried");
+	CHECK(g_proto[0] && !exists(g_marker_path), "...the player is told, no marker");
+	fresh(); g_name = "Plain"; put_state("Plain", "1", SZ, 0x55);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x55), "unlisted core, equal size: tried and loaded");
+	fresh(); put_state("PokeDaisy", "0.3", SZ / 3, 0x55);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "variable-size core: far too small, not tried");
+	fresh(); put_state("PokeDaisy", "0.3", SZ * 3, 0x55);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "too large: not tried");
+	fresh(); put_state("PokeDaisy", "0.3", SZ - 100, 0x55);
+	{ bool r = diatom_state_load(&g_core, g_state); CHECK(!r && g_unserializes == 2 && mem_is(0x11), "inside the window it is tried (core says no: size), then rolled back"); }
+
+	/* 5b. armGBA -> arqGBA: another name, tried with the window (1.6: 788796, 2.4: 788824). */
+	fresh(); g_name = "arqGBA"; g_ver = "2.4"; put_state("armGBA", "1.6", SZ - 28, 0x5A);
+	g_accept = true;
+	{ bool r = diatom_state_load(&g_core, g_state); CHECK(!r && g_unserializes == 2, "armGBA state in arqGBA is tried (this fake says no on size)"); }
+	fresh(); g_name = "arqGBA"; g_ver = "2.4"; put_state("armGBA", "1.6", SZ, 0x5B);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x5B) && g_marker_seen, "armGBA state, accepted by the core: loads under the marker");
+
+	/* 6. cannot snapshot: not tried at all. */
+	fresh(); g_serialize_fails = true; put_state("PokeDaisy", "0.3", SZ, 0x66);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && mem_is(0x11), "no snapshot, no attempt");
+	CHECK(!exists(g_marker_path), "...and no marker");
+
+	/* 7. a crash inside the core leaves the marker; the next start sets the state aside. */
+	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x77);
+	{
+		pid_t pid = fork();
+		if (pid == 0) { g_crash_inside = true; diatom_state_load(&g_core, g_state); _exit(0); }
+		int st; waitpid(pid, &st, 0);
+		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42, "child died inside unserialize");
+	}
+	CHECK(exists(g_marker_path), "marker survived the crash");
+	g_unserializes = 0; g_proto[0] = 0;
+	CHECK(!diatom_state_load(&g_core, g_state), "next start: not loaded");
+	CHECK(g_unserializes == 0, "core never sees it again");
+	CHECK(!exists(g_state) && exists(g_unload) && !exists(g_marker_path), "state set aside as .unloadable, marker cleared");
+	CHECK(g_proto[0], "toast line sent");
+	g_proto[0] = 0;
+	CHECK(!diatom_state_load(&g_core, g_state) && !g_proto[0], "afterwards: absent state, nothing to say (as today)");
+
+	/* 7b. the LZ4 container goes through the same gate. */
+	fresh(); put_state_lz4("PokeDaisy", "0.3", SZ, 0x7A);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x7A) && g_marker_seen && !exists(g_marker_path), "format 2 (LZ4) state across versions");
+	fresh(); put_state_lz4("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x7B);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x7B) && !g_marker_seen, "format 2 same version: plain path");
+
+	/* 8. a state saved by the new core afterwards is an ordinary state. */
+	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x88);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x88), "round trip");
+
+	/* 9. rollback refused too: the game is reset rather than left broken. */
+	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x99); g_accept = false; g_size = SZ;
+	g_core.unserialize = c_unser_never;
+	CHECK(!diatom_state_load(&g_core, g_state) && g_resets == 1, "rollback refused: core reset, no crash");
+	CHECK(!exists(g_marker_path), "marker still cleared");
+	g_core.unserialize = c_unser;
+
+	{ char cmd[400]; snprintf(cmd, sizeof cmd, "rm -rf %s", g_dir); if (system(cmd)) {} }
+	if (failures) { printf("statecompat: %d FAILED\n", failures); return 1; }
+	printf("statecompat: ok\n");
+	return 0;
+}

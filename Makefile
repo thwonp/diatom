@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-options
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-options check-statecompat
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -477,6 +477,17 @@ $(BUILD)/rewind-test-tsan: $(REWIND_TEST_SRC) src/rewind.h
 
 # One option table per core the registry can hold, at the ports' 16
 # (plorpos-a1r). Host compiler.
+# Cross-version state loading: save.c's allowlist, rollback, toast and the
+# `.loading` marker, against a fake core. Host compiler.
+check-statecompat: $(BUILD)/statecompat-test
+	@./$(BUILD)/statecompat-test
+
+$(BUILD)/statecompat-test: test/statecompat_test.c src/save.c src/diatom.h $(LZ4_DIR)/lz4.c
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/statecompat_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
+.PHONY: check-statecompat
+
 check-options: $(BUILD)/options-test
 	@./$(BUILD)/options-test
 

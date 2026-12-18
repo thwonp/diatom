@@ -532,6 +532,126 @@ static bool version_twins(const char *have, const char *want)
 	return false;
 }
 
+/* ============================================================================
+ * STATES ACROSS A CORE UPDATE: tried under a safety net.
+ * ============================================================================
+ *
+ * The header check above exists because a core handed a state it did not write
+ * has undefined behavior: some cores check and say no (mGBA, armGBA), some
+ * leave the machine half-written (DSperate resets itself after a failed load),
+ * some say yes and fail later (PPSSPP before its first frame). A version
+ * string is the cheapest way to say "the same code wrote this" - and too
+ * strict, because most updates leave a core's state layout alone and every
+ * player's resume point and slots die with the version bump.
+ *
+ * So the same core NAME with another version is TRIED (STATE_CORES can forbid
+ * it per core), and armGBA's states are tried in arqGBA (STATE_ALIASES, below).
+ * Unlike STATE_TWINS (two builds of one commit) nothing here is trusted; the
+ * attempt is bracketed:
+ *
+ *   - a `<state>.loading` marker, created BEFORE anything else is done with
+ *     the core. A crash or hang inside the core leaves it behind; the next
+ *     start finds it, sets the state aside as `<state>.unloadable` and starts
+ *     the game normally instead of dying the same way on every launch (resume
+ *     loads the auto state on EVERY launch);
+ *   - a size gate: the state's size must equal retro_serialize_size() - the
+ *     one thing a layout change nearly always moves - unless the core is
+ *     listed as variable-size (mGBA, DSperate and the PokeDaisy cores report
+ *     different sizes from one moment to the next), where a half-to-double
+ *     window only catches the absurd. The core's own checks do the rest;
+ *   - a snapshot of the running game, put back if the core says no, so a
+ *     failed (even half-applied) load costs nothing but a notice. No snapshot
+ *     (core cannot serialize, > STATE_SNAP_MAX, no memory) means no attempt;
+ *   - one log line per attempt, and a NOTICE to the launcher on failure.
+ *
+ * A state loaded across versions stays on disk as it was; the next save or the
+ * exit state is written with the running core's own header, after which the
+ * normal path applies. */
+#define CORE_NEVER   1u   /* never load another version's state */
+#define CORE_VARSIZE 2u   /* its state size varies: window, not equality */
+
+static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
+	/* unserialize before the first frame only stores the bytes and says yes;
+	 * a bad state is found later, on the emulation thread. Failure cannot be
+	 * seen here, so it cannot be rolled back. */
+	{ "PPSSPP",    CORE_NEVER },
+	{ "mGBA",      CORE_VARSIZE },
+	{ "PokeDaisy", CORE_VARSIZE },   /* GBA, GBC (mGBA's state) and DS (DSperate's) */
+	{ "DSperate",  CORE_VARSIZE },
+};
+
+/* The shelf's GBA core was renamed armGBA -> arqGBA with the same lineage;
+ * a state names the core that wrote it. old -> new only. Size: the window
+ * (v1.6 writes 788796 bytes, v2.4 788824). */
+static const struct { const char *from, *to; } STATE_ALIASES[] = {
+	{ "armGBA", "arqGBA" },
+};
+
+#define STATE_SNAP_MAX (64u << 20)
+
+static bool state_alias(const char *from, const char *to)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof STATE_ALIASES / sizeof STATE_ALIASES[0]; i++)
+		if (!strcmp(STATE_ALIASES[i].from, from) && !strcmp(STATE_ALIASES[i].to, to))
+			return true;
+	return false;
+}
+
+static unsigned core_flags(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof STATE_CORES / sizeof STATE_CORES[0]; i++)
+		if (!strcmp(STATE_CORES[i].name, name)) return STATE_CORES[i].flags;
+	return 0;
+}
+
+/* Whether a state of `payload` bytes may be tried by a core whose own size
+ * is `now`. */
+static bool state_compat_size_ok(uint32_t payload, size_t now, bool window)
+{
+	if (!now) return false;
+	if (!window) return payload == now;
+	return payload >= now / 2 && (uint64_t)payload <= (uint64_t)now * 2;
+}
+
+/* The launcher owns the words and the font (as for TOGGLE): it answers with
+ * its toast, "State from an older version could not be loaded". A launcher
+ * that does not know the line ignores it. Never ERROR: before RUNNING that
+ * means the game is dead, and here the game goes on. */
+static void compat_notice(const char *path)
+{
+	diatom_proto_send("NOTICE\tcode=state_compat_failed\tpath=%s", path);
+}
+
+/* Snapshot, load, roll back. The marker is already down. */
+static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
+                             const char **why)
+{
+	size_t   sn = c->serialize_size();
+	uint8_t *snap = sn && sn <= STATE_SNAP_MAX ? malloc(sn) : NULL;
+	bool     ok;
+
+	if (!snap || !c->serialize(snap, sn)) {
+		free(snap);
+		*why = "no snapshot to roll back to, not tried";
+		return false;
+	}
+	ok = c->unserialize(buf, n);
+	*why = "loaded";
+	if (!ok) {
+		*why = "refused by the core, rolled back";
+		if (!c->unserialize(snap, sn)) {
+			*why = "refused by the core, rollback refused too, game reset";
+			if (c->reset) c->reset();
+		}
+	}
+	free(snap);
+	return ok;
+}
+
 bool diatom_state_load(diatom_core *c, const char *path)
 {
 	struct state_header h;
@@ -539,7 +659,8 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	uint8_t *buf, *z = NULL;
 	FILE    *f;
 	long     zn = 0;
-	bool     ok;
+	bool     ok, compat = false, window = false;
+	char     marker[1100];
 
 	if (!c->unserialize || !path) return false;
 	diatom_state_wait();
@@ -562,14 +683,51 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	if (strcmp(h.core_name, si.library_name ? si.library_name : "?") != 0 ||
 	    !version_twins(h.core_version,
 	                   si.library_version ? si.library_version : "?")) {
-		logf_(DIATOM_LOG_WARN, "state: %s was written by %s %s, this is %s %s",
-		      path, h.core_name, h.core_version,
-		      si.library_name ? si.library_name : "?",
-		      si.library_version ? si.library_version : "?");
-		fclose(f);
-		return false;
-	}
+		const char *nn = si.library_name ? si.library_name : "?";
+		const char *nv = si.library_version ? si.library_version : "?";
+		bool same = strcmp(h.core_name, nn) == 0;
+		unsigned fl = core_flags(nn);
 
+		if (c->serialize_size && c->serialize &&
+		    ((same && !(fl & CORE_NEVER)) || (!same && state_alias(h.core_name, nn)))) {
+			compat = true;
+			window = !same || (fl & CORE_VARSIZE);
+		} else {
+			logf_(DIATOM_LOG_WARN, "state: %s was written by %s %s, this is %s %s",
+			      path, h.core_name, h.core_version, nn, nv);
+			fclose(f);
+			return false;
+		}
+	}
+	if (compat) {
+		/* Only here, so every other load pays nothing for the guard. */
+		const char *nn = si.library_name ? si.library_name : "?";
+		const char *nv = si.library_version ? si.library_version : "?";
+
+		if (snprintf(marker, sizeof marker, "%s.loading", path) >= (int)sizeof marker) {
+			fclose(f);
+			return false;
+		}
+		if (access(marker, F_OK) == 0) {
+			char aside[sizeof marker + 16];
+			snprintf(aside, sizeof aside, "%s.unloadable", path);
+			fclose(f);
+			if (rename(path, aside) != 0) unlink(path);
+			unlink(marker);
+			logf_(DIATOM_LOG_ERROR, "state: %s %s -> %s %s: the last try did not return; set aside (%s)",
+			      h.core_name, h.core_version, nn, nv, aside);
+			compat_notice(path);
+			return false;
+		}
+		if (!state_compat_size_ok(h.payload, c->serialize_size(), window)) {
+			logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: size %u does not fit (core %zu), not tried",
+			      h.core_name, h.core_version, nn, nv, (unsigned)h.payload,
+			      c->serialize_size());
+			fclose(f);
+			compat_notice(path);
+			return false;
+		}
+	}
 	buf = malloc(h.payload);
 	if (!buf) { fclose(f); return false; }
 	if (h.version == STATE_VERSION) {
@@ -594,6 +752,27 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		return false;
 	}
 
+	if (compat) {
+		/* The marker goes down before the core is touched at all, the
+		 * snapshot included, and comes up only after the core has returned. */
+		const char *why = "marker not writable, not tried";
+		int fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		ok = false;
+		if (fd >= 0) {
+			close(fd);
+			ok = state_compat_try(c, buf, h.payload, &why);
+			unlink(marker);
+		}
+		logf_(ok ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, "state: %s %s -> %s %s: %s",
+		      h.core_name, h.core_version,
+		      si.library_name ? si.library_name : "?",
+		      si.library_version ? si.library_version : "?", why);
+		if (!ok) compat_notice(path);
+		free(buf);
+		if (ok) diatom_cheevos_runtime_reset();
+		return ok;
+	}
 	ok = c->unserialize(buf, h.payload);
 	free(buf);
 	logf_(DIATOM_LOG_INFO, "state: %s %s",
