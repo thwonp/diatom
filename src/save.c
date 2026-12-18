@@ -580,6 +580,26 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 	{ "DSperate",  CORE_VARSIZE },
 };
 
+/* States known NOT to carry over, by (core name, the version that wrote them):
+ * refused exactly as before this change. PokeDaisy DS from plorpOS 2.0.1
+ * reports "0.4-one-screen" (DSperate engine 3.x); the running one is 4.x and
+ * the formats are not known to match, a wrong guess is silent garbage on
+ * a core that resets itself on a refusal. PokeDaisy GBA and GBC report "0.3"
+ * and stay allowed (same name, so the name alone cannot tell them apart). */
+static const struct { const char *name, *old; } STATE_DENY[] = {
+	{ "PokeDaisy", "0.4-one-screen" },
+};
+
+static bool state_denied(const char *name, const char *old)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof STATE_DENY / sizeof STATE_DENY[0]; i++)
+		if (!strcmp(STATE_DENY[i].name, name) && !strcmp(STATE_DENY[i].old, old))
+			return true;
+	return false;
+}
+
 /* The shelf's GBA core was renamed armGBA -> arqGBA with the same lineage;
  * a state names the core that wrote it. old -> new only. Size: the window
  * (v1.6 writes 788796 bytes, v2.4 788824). */
@@ -689,7 +709,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		unsigned fl = core_flags(nn);
 
 		if (c->serialize_size && c->serialize &&
-		    ((same && !(fl & CORE_NEVER)) || (!same && state_alias(h.core_name, nn)))) {
+		    ((same && !(fl & CORE_NEVER) && !state_denied(nn, h.core_version)) || (!same && state_alias(h.core_name, nn)))) {
 			compat = true;
 			window = !same || (fl & CORE_VARSIZE);
 		} else {

@@ -135,6 +135,17 @@ int main(void)
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "alias is one way: arqGBA state in armGBA refused");
 	fresh(); g_name = "PPSSPP"; g_ver = "1.20"; put_state("PPSSPP", "1.19", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0], "opted-out core (PPSSPP): refused as today");
+	fresh(); put_state("PokeDaisy", "0.4-one-screen", SZ, 0x22);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0] && !exists(g_marker_path),
+	      "PokeDaisy DS 2.0.1 state (0.4-one-screen): denied, refused as today");
+	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x23);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x23), "PokeDaisy GBA/GBC 0.3: allowed");
+	fresh(); g_name = "DSperate"; g_ver = "4.6.0-lr.1"; put_state("DSperate", "3.3.0-lr.1", SZ, 0x24);
+	CHECK(diatom_state_load(&g_core, g_state) && g_unserializes == 1 && g_marker_seen && mem_is(0x24),
+	      "DSperate 3.3.0 -> 4.6 (variable size, window): tried and loaded");
+	fresh(); g_name = "DSperate"; g_ver = "4.6.0-lr.1"; g_accept = false; g_corrupt_on_refuse = true;
+	put_state("DSperate", "3.3.0-lr.1", SZ, 0x25);
+	CHECK(!diatom_state_load(&g_core, g_state) && mem_is(0x11) && g_proto[0], "DSperate refusal: rolled back, notice");
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x22); g_name = "PokeDaisy";
 	CHECK(diatom_state_load(&g_core, g_state) && !g_marker_seen, "same version still the plain path");
 
