@@ -36,7 +36,9 @@ void diatom_proto_send(const char *fmt, ...)
 /* ---- the fake core -------------------------------------------------------- */
 #define SZ 1000
 static const char *g_name = "PokeDaisy", *g_ver = "1.7.0-beta-desktop";
-static uint8_t g_mem[SZ];          /* the "machine" */
+static uint8_t g_mem[800000];       /* the "machine" (first SZ bytes unless g_size says more) */
+static uint8_t g_last[800000];     /* what unserialize was last handed */
+static size_t  g_last_n, g_want = SZ;
 static size_t  g_size = SZ;
 static bool    g_accept = true, g_corrupt_on_refuse;
 static bool    g_crash_inside;     /* _exit() from inside unserialize */
@@ -52,18 +54,19 @@ static void c_info(struct retro_system_info *i)
 }
 static void   c_reset(void) { g_resets++; memset(g_mem, 0, SZ); }
 static size_t c_size(void) { return g_size; }
-static bool   c_ser(void *d, size_t n) { if (g_serialize_fails || n < SZ) return false; memcpy(d, g_mem, SZ); return true; }
+static bool   c_ser(void *d, size_t n) { if (g_serialize_fails || n < g_size) return false; memcpy(d, g_mem, g_size); return true; }
 static bool   c_unser(const void *d, size_t n)
 {
 	g_unserializes++;
+	if (n <= sizeof g_last) { memcpy(g_last, d, n); g_last_n = n; }
 	if (g_marker_path[0]) g_marker_seen = access(g_marker_path, F_OK) == 0;
 	if (g_crash_inside) _exit(42);
 	if (!g_accept && g_unserializes % 2 == 1) {          /* the attempt, not the rollback */
 		if (g_corrupt_on_refuse) memset(g_mem, 0xEE, SZ);  /* a partial write */
 		return false;
 	}
-	if (n != SZ) return false;
-	memcpy(g_mem, d, SZ);
+	if (n != g_want) return false;
+	memcpy(g_mem, d, n < sizeof g_mem ? n : sizeof g_mem);
 	return true;
 }
 static bool c_unser_never(const void *d, size_t n) { (void)d; (void)n; g_unserializes++; return false; }
@@ -102,7 +105,7 @@ static void fresh(void)
 {
 	memset(g_mem, 0x11, SZ);
 	g_name = "PokeDaisy"; g_ver = "1.7.0-beta-desktop";
-	g_size = SZ; g_accept = true; g_corrupt_on_refuse = false; g_crash_inside = false;
+	g_size = SZ; g_want = SZ; g_accept = true; g_corrupt_on_refuse = false; g_crash_inside = false;
 	g_serialize_fails = false; g_marker_seen = false; g_unserializes = 0; g_resets = 0;
 	g_cheevo_resets = 0; g_proto[0] = 0;
 	unlink(g_state); unlink(g_unload);
@@ -138,6 +141,9 @@ int main(void)
 	fresh(); put_state("PokeDaisy", "0.4-one-screen", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0] && !exists(g_marker_path),
 	      "PokeDaisy DS 2.0.1 state (0.4-one-screen): denied, refused as today");
+	fresh(); g_name = "PokeDaisy DS"; g_ver = "1.7.0-beta-desktop"; put_state("PokeDaisy DS", "0.4-one-screen", SZ, 0x22);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0] && !exists(g_marker_path),
+	      "real name \"PokeDaisy DS\" 0.4-one-screen: denied even when the size would fit");
 	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x23);
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x23), "PokeDaisy GBA/GBC 0.3: allowed");
 	fresh(); g_name = "DSperate"; g_ver = "4.6.0-lr.1"; put_state("DSperate", "3.3.0-lr.1", SZ, 0x24);
@@ -213,6 +219,77 @@ int main(void)
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x7A) && g_marker_seen && !exists(g_marker_path), "format 2 (LZ4) state across versions");
 	fresh(); put_state_lz4("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x7B);
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x7B) && !g_marker_seen, "format 2 same version: plain path");
+
+	/* 7c. stale marker cleanup: a leftover marker must not outlive a good state. */
+	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x31);
+	{ FILE *m = fopen(g_marker_path, "wb"); fclose(m); }
+	CHECK(diatom_state_load(&g_core, g_state) && !exists(g_marker_path), "same-version load clears a stale marker");
+	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x32); g_accept = false;
+	{ FILE *m = fopen(g_marker_path, "wb"); fclose(m); }
+	CHECK(!diatom_state_load(&g_core, g_state) && !exists(g_marker_path), "same-version load refused by the core clears it too");
+	fresh(); { FILE *m = fopen(g_marker_path, "wb"); fclose(m); }
+	CHECK(diatom_state_save(&g_core, g_state) && !exists(g_marker_path), "saving a state clears a stale marker");
+	put_state("PokeDaisy", "0.3", SZ, 0x33);   /* then a version bump: the saved state is good, not set aside */
+	CHECK(diatom_state_load(&g_core, g_state) && !exists(g_unload), "no .unloadable after the cleanup");
+
+	/* 7d. armGBA 1.6 -> arqGBA 2.4: the cycle fold (only there, once, only on a 1.6-shaped state). */
+	{
+		enum { N16 = 788796 };
+		static uint8_t st[N16];
+		uint32_t magic = 0x3A53424Au, gs = 788712, mc = 1000;
+		uint64_t gc = 5000000000ull, base = 0;
+		int32_t  cyc = 2, nxt = 77, z;
+		uint32_t mc2; uint64_t gc2; int32_t cyc2, nxt2;
+		struct hdr h; FILE *f;
+
+		memset(st, 0xAB, sizeof st);
+		memcpy(st, &magic, 4); memcpy(st + 4, &gs, 4); memcpy(st + 8, &base, 8);
+		memcpy(st + 136, &cyc, 4); memcpy(st + 140, &nxt, 4);
+		memcpy(st + 10312, &mc, 4); memcpy(st + 10320, &gc, 8);
+		memset(&h, 0, sizeof h);
+		memcpy(h.magic, "DIATOMST", 8); h.version = 1; h.payload = N16;
+		snprintf(h.name, sizeof h.name, "armGBA"); snprintf(h.ver, sizeof h.ver, "1.6");
+		#define PUT16() do { f = fopen(g_state, "wb"); fwrite(&h, sizeof h, 1, f); fwrite(st, 1, N16, f); fclose(f); } while (0)
+		#define GET16() do { memcpy(&cyc2, g_last + 136, 4); memcpy(&nxt2, g_last + 140, 4); \
+		                     memcpy(&mc2, g_last + 10312, 4); memcpy(&gc2, g_last + 10320, 8); } while (0)
+
+		fresh(); g_name = "arqGBA"; g_ver = "2.4"; g_size = 788824; g_want = N16; PUT16();
+		CHECK(diatom_state_load(&g_core, g_state) && g_last_n == N16, "1.6 state taken by arqGBA");
+		GET16();
+		CHECK(cyc2 == 0 && nxt2 == 75 && mc2 == 1002 && gc2 == 5000000002ull, "cycles folded once: cyc %d next %d master %u global %llu", cyc2, nxt2, mc2, (unsigned long long)gc2);
+		CHECK(g_last[100] == 0xAB && g_last[N16 - 1] == 0xAB, "rest untouched (spot check)");
+
+		/* nextEvent INT32_MAX stays; cycles 0 untouched */
+		nxt = INT32_MAX; memcpy(st + 140, &nxt, 4); PUT16();
+		g_unserializes = 0; unlink(g_marker_path);
+		CHECK(diatom_state_load(&g_core, g_state), "again");
+		GET16(); CHECK(nxt2 == INT32_MAX && cyc2 == 0 && mc2 == 1002, "INT32_MAX nextEvent kept");
+		cyc = 0; memcpy(st + 136, &cyc, 4); memcpy(st + 10312, &mc, 4); PUT16();
+		CHECK(diatom_state_load(&g_core, g_state), "cycles 0 loads");
+		GET16(); CHECK(cyc2 == 0 && mc2 == 1000, "cycles 0: nothing changed");
+
+		/* not applied: same-core load, other source version, wrong size, wrong magic, wild cycles */
+		cyc = 2; memcpy(st + 136, &cyc, 4); nxt = 77; memcpy(st + 140, &nxt, 4);
+		fresh(); g_name = "armGBA"; g_ver = "1.6"; g_size = 788824; g_want = N16; PUT16();
+		CHECK(diatom_state_load(&g_core, g_state), "same core same version: plain");
+		GET16(); CHECK(cyc2 == 2 && mc2 == 1000 && nxt2 == 77, "same-core load: NOT transformed");
+		#define ARQ() do { fresh(); g_name = "arqGBA"; g_ver = "2.4"; g_size = 788824; g_want = N16; g_last_n = 0; \
+		                   memset(g_last, 0, 256); memset(g_last + 10300, 0, 40); } while (0)
+		snprintf(h.ver, sizeof h.ver, "1.5"); ARQ(); PUT16();
+		diatom_state_load(&g_core, g_state); GET16();
+		CHECK(g_last_n == N16 && cyc2 == 2 && mc2 == 1000, "armGBA 1.5 state: tried but NOT transformed");
+		snprintf(h.ver, sizeof h.ver, "1.6");
+		magic = 0; memcpy(st, &magic, 4); ARQ(); PUT16(); magic = 0x3A53424Au; memcpy(st, &magic, 4);
+		diatom_state_load(&g_core, g_state); GET16();
+		CHECK(g_last_n == N16 && cyc2 == 2 && mc2 == 1000, "wrong magic: tried, untouched");
+		cyc = 0x7FFFFFF; memcpy(st + 136, &cyc, 4); ARQ(); PUT16(); cyc = 2; memcpy(st + 136, &cyc, 4);
+		diatom_state_load(&g_core, g_state); GET16();
+		CHECK(g_last_n == N16 && cyc2 == 0x7FFFFFF && mc2 == 1000, "wild cycle count: untouched, the core decides");
+		h.payload = N16 - 1000; ARQ(); g_want = N16 - 1000; PUT16(); h.payload = N16;
+		diatom_state_load(&g_core, g_state); GET16();
+		CHECK(g_last_n == N16 - 1000 && cyc2 == 2 && mc2 == 1000, "other payload size: untouched");
+		(void)z;
+	}
 
 	/* 8. a state saved by the new core afterwards is an ordinary state. */
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x88);

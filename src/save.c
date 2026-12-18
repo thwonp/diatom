@@ -356,6 +356,17 @@ void diatom_save_shutdown(void)
 	g_rtc_size = 0;
 }
 
+/* A `<state>.loading` marker (see STATES ACROSS A CORE UPDATE) left by a crashed
+ * attempt must not outlive the state it was about: a good state saved over it,
+ * or loaded cleanly by a same-version core, would otherwise be set aside by a
+ * later version bump. One unlink, no stat; almost always ENOENT. */
+static void marker_clear(const char *path)
+{
+	char m[1100];
+
+	if (snprintf(m, sizeof m, "%s.loading", path) < (int)sizeof m) unlink(m);
+}
+
 /* The state to write, header and payload in one malloc'd buffer; NULL if the
  * core cannot serialise. *total is its size, *payload the core's part. */
 static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
@@ -429,9 +440,11 @@ static bool      g_lz_live;
 static void *lazy_write(void *arg)
 {
 	(void)arg;
-	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total))
+	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total)) {
+		marker_clear(g_lz.path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
+	}
 	free(g_lz.buf);
 	g_lz.buf = NULL;
 	return NULL;
@@ -474,8 +487,11 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	ok = write_atomic(path, buf, total);
 	free(buf);
-	if (ok) logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
-	              payload, total, path);
+	if (ok) {
+		marker_clear(path);
+		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
+		      payload, total, path);
+	}
 	return ok;
 }
 
@@ -582,12 +598,13 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 
 /* States known NOT to carry over, by (core name, the version that wrote them):
  * refused exactly as before this change. PokeDaisy DS from plorpOS 2.0.1
- * reports "0.4-one-screen" (DSperate engine 3.x); the running one is 4.x and
+ * reports "PokeDaisy DS" / "0.4-one-screen" (the plain "PokeDaisy" row is kept as well) (DSperate engine 3.x); the running one is 4.x and
  * the formats are not known to match, a wrong guess is silent garbage on
  * a core that resets itself on a refusal. PokeDaisy GBA and GBC report "0.3"
  * and stay allowed (same name, so the name alone cannot tell them apart). */
 static const struct { const char *name, *old; } STATE_DENY[] = {
 	{ "PokeDaisy", "0.4-one-screen" },
+	{ "PokeDaisy DS", "0.4-one-screen" },   /* the name the 2.0.1 DS core really reports (strings of the core) */
 };
 
 static bool state_denied(const char *name, const char *old)
@@ -644,6 +661,61 @@ static bool state_compat_size_ok(uint32_t payload, size_t now, bool window)
 static void compat_notice(const char *path)
 {
 	diatom_proto_send("NOTICE\tcode=state_compat_failed\tpath=%s", path);
+}
+
+/* armGBA 1.6 -> arqGBA 2.4 (plorpos-lxzb): what arqGBA refuses in a 1.6 state.
+ *
+ * The state is the console's `struct GBA` as it lies in memory behind a 64-byte
+ * header (magic 0x3A53424A, sizeof(struct GBA), base 0, event queue), then the
+ * libretro layer's trailing fields. 1.6 and 2.4 agree on the struct (size
+ * 788712, same offsets; checked by compiling both trees), and 2.4's loader is
+ * written to take the shorter trailer (788796 -> 788824: it reads the missing
+ * controls/restart/shared fields as zero, 22 bytes of fields + 6 of rounding).
+ * What differs is how the CPU's cycle counter is saved. 1.6 stores
+ * `cpu.cycles` as it stands, the cycles run since the last event (0, 1, 2 in
+ * real states; payload offset 64 + 72 = 136) with time = masterCycles +
+ * cycles. 2.4 folds it into the clock first: masterCycles += cycles,
+ * globalCycles += cycles, nextEvent -= cycles, cycles = 0, and arqGBA refuses a
+ * state where cycles is not 0 (measured on the Zero 28: 10 of 21 states, all
+ * with 1 or 2 there, all 11 loaded ones with 0). Doing the same fold on the
+ * 1.6 state gives exactly the state 2.4 would have written at that instant,
+ * so no time is lost (the first test, only zeroing the byte, was off by the
+ * 1-2 cycles). Nothing else is touched: `halted` (offset 348) stays as it was.
+ *
+ * Applied only to a state that looks exactly like a 1.6 one: written by
+ * "armGBA" "1.6", payload 788796, magic and struct size right, base 0. Anything
+ * else goes to the core untouched. */
+#define A16_PAYLOAD   788796u
+#define A16_MAGIC     0x3A53424Au
+#define A16_GBA_SIZE  788712u
+#define A16_OFF_CYC   136u            /* 64 + offsetof(GBA, cpu.cycles) */
+#define A16_OFF_NEXT  140u            /* 64 + offsetof(GBA, cpu.nextEvent) */
+#define A16_OFF_MCYC  10312u          /* 64 + offsetof(GBA, timing.masterCycles) */
+#define A16_OFF_GCYC  10320u          /* 64 + offsetof(GBA, timing.globalCycles) */
+
+static bool armgba16_fold_cycles(uint8_t *b, uint32_t n)
+{
+	uint32_t magic, gsize, mcyc;
+	uint64_t base, gcyc;
+	int32_t  cyc, next;
+
+	if (n != A16_PAYLOAD) return false;
+	memcpy(&magic, b, 4); memcpy(&gsize, b + 4, 4); memcpy(&base, b + 8, 8);
+	if (magic != A16_MAGIC || gsize != A16_GBA_SIZE || base != 0) return false;
+	memcpy(&cyc, b + A16_OFF_CYC, 4);
+	if (cyc <= 0 || cyc > 0xFFFF) return false;      /* 0: nothing to do; wild: the core decides */
+	memcpy(&next, b + A16_OFF_NEXT, 4);
+	memcpy(&mcyc, b + A16_OFF_MCYC, 4);
+	memcpy(&gcyc, b + A16_OFF_GCYC, 8);
+	mcyc += (uint32_t)cyc;
+	gcyc += (uint64_t)cyc;
+	if (next != INT32_MAX) next -= cyc;
+	cyc = 0;
+	memcpy(b + A16_OFF_CYC, &cyc, 4);
+	memcpy(b + A16_OFF_NEXT, &next, 4);
+	memcpy(b + A16_OFF_MCYC, &mcyc, 4);
+	memcpy(b + A16_OFF_GCYC, &gcyc, 8);
+	return true;
 }
 
 /* Snapshot, load, roll back. The marker is already down. */
@@ -781,6 +853,10 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		ok = false;
 		if (fd >= 0) {
 			close(fd);
+			/* Only the armGBA 1.6 state in arqGBA, once, on this copy. */
+			if (!strcmp(h.core_name, "armGBA") && !strcmp(h.core_version, "1.6") &&
+			    si.library_name && !strcmp(si.library_name, "arqGBA"))
+				armgba16_fold_cycles(buf, h.payload);
 			ok = state_compat_try(c, buf, h.payload, &why);
 			unlink(marker);
 		}
@@ -794,6 +870,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		return ok;
 	}
 	ok = c->unserialize(buf, h.payload);
+	marker_clear(path);
 	free(buf);
 	logf_(DIATOM_LOG_INFO, "state: %s %s",
 	      ok ? "restored" : "REFUSED by core:", path);
