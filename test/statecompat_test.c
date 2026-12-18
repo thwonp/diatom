@@ -36,8 +36,8 @@ void diatom_proto_send(const char *fmt, ...)
 /* ---- the fake core -------------------------------------------------------- */
 #define SZ 1000
 static const char *g_name = "PokeDaisy", *g_ver = "1.7.0-beta-desktop";
-static uint8_t g_mem[800000];       /* the "machine" (first SZ bytes unless g_size says more) */
-static uint8_t g_last[800000];     /* what unserialize was last handed */
+static uint8_t g_mem[9000000];       /* the "machine" (first SZ bytes unless g_size says more) */
+static uint8_t g_last[9000000];     /* what unserialize was last handed */
 static size_t  g_last_n, g_want = SZ;
 static size_t  g_size = SZ;
 static bool    g_accept = true, g_corrupt_on_refuse;
@@ -141,9 +141,80 @@ int main(void)
 	fresh(); put_state("PokeDaisy", "0.4-one-screen", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0] && !exists(g_marker_path),
 	      "PokeDaisy DS 2.0.1 state (0.4-one-screen): denied, refused as today");
+	/* PokeDaisy DS 2.0.1 -> 1.7.0-beta-desktop: converted by checking (pdds201_ok), no byte changed. */
 	fresh(); g_name = "PokeDaisy DS"; g_ver = "1.7.0-beta-desktop"; put_state("PokeDaisy DS", "0.4-one-screen", SZ, 0x22);
-	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0] && !exists(g_marker_path),
-	      "real name \"PokeDaisy DS\" 0.4-one-screen: denied even when the size would fit");
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !exists(g_marker_path) && g_proto[0],
+	      "\"PokeDaisy DS\" 0.4-one-screen with a payload that is not a DS state: not tried, notice");
+	{
+		const uint32_t E = 6000, P = 7500;    /* engine bytes, padded payload; the core says 7000 */
+		uint8_t *st = calloc(1, P + 16), *orig = calloc(1, P + 16);
+		uint32_t n, fmt = 4, len; struct hdr h; FILE *f; int variant;
+		for (variant = 0; variant < 8; variant++) {
+			memset(st, 0, P);
+			n = E; memcpy(st, &n, 4); memcpy(st + 4, "DSST", 4); memcpy(st + 8, &fmt, 4);
+			memcpy(st + 12, "HEAD", 4); len = 100; memcpy(st + 16, &len, 4);
+			memset(st + 20, 0x5A, 100);
+			memcpy(st + 120, "MEM ", 4); len = E - 116 - 8 - 4 + 0; len = E - (120 - 4) - 8; memcpy(st + 124, &len, 4);
+			memset(st + 128, 0xA5, len);
+			if (variant == 1) memcpy(st + 8, (uint32_t[]){3}, 4);          /* other format */
+			if (variant == 2) memcpy(st + 4, "DSSX", 4);                   /* not DSperate */
+			if (variant == 3) st[4 + E + 5] = 1;                           /* padding not zero */
+			if (variant == 4) { len = E; memcpy(st + 124, &len, 4); }      /* chunk runs past n */
+			if (variant == 5) { n = P; memcpy(st, &n, 4); }                /* n past the payload */
+			if (variant == 6) memcpy(st + 12, "CART", 4);                  /* HEAD not first */
+			if (variant == 7) { len = 10; memcpy(st + 124, &len, 4); }     /* chunks stop short of n */
+			memcpy(orig, st, P);
+			fresh(); g_name = "PokeDaisy DS"; g_ver = "1.7.0-beta-desktop"; g_size = 7000; g_want = P;
+			memset(&h, 0, sizeof h); memcpy(h.magic, "DIATOMST", 8); h.version = 1; h.payload = P;
+			snprintf(h.name, sizeof h.name, "PokeDaisy DS"); snprintf(h.ver, sizeof h.ver, "0.4-one-screen");
+			f = fopen(g_state, "wb"); fwrite(&h, sizeof h, 1, f); fwrite(st, 1, P, f); fclose(f);
+			if (variant == 0) {
+				CHECK(diatom_state_load(&g_core, g_state) && g_unserializes == 1 && g_marker_seen &&
+				      g_last_n == P && !memcmp(g_last, orig, P) && !g_proto[0] && !exists(g_marker_path),
+				      "2.0.1 DS state: tried under the marker, payload handed over byte for byte");
+				g_core.unserialize = c_unser;
+			} else {
+				CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !exists(g_marker_path) &&
+				      !strncmp(g_proto, "NOTICE\tcode=state_compat_failed", 31) && exists(g_state),
+				      "2.0.1 DS state, bad shape (variant %d): not tried, notice, file kept", variant);
+			}
+		}
+		/* the core refuses a well-shaped one: rolled back like any other attempt */
+		fresh(); g_name = "PokeDaisy DS"; g_ver = "1.7.0-beta-desktop"; g_size = P; g_want = P;
+		g_accept = false; g_corrupt_on_refuse = true;
+		memset(st, 0, P); n = E; memcpy(st, &n, 4); memcpy(st + 4, "DSST", 4); memcpy(st + 8, &fmt, 4); memcpy(st + 12, "HEAD", 4);
+		len = E - 16; memcpy(st + 16, &len, 4);
+		memset(&h, 0, sizeof h); memcpy(h.magic, "DIATOMST", 8); h.version = 1; h.payload = P;
+		snprintf(h.name, sizeof h.name, "PokeDaisy DS"); snprintf(h.ver, sizeof h.ver, "0.4-one-screen");
+		f = fopen(g_state, "wb"); fwrite(&h, sizeof h, 1, f); fwrite(st, 1, P, f); fclose(f);
+		CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 2 && g_proto[0] && !exists(g_marker_path) && g_resets == 0,
+		      "2.0.1 DS state refused by the core: rolled back, notice");
+		/* a different target version stays denied */
+		fresh(); g_name = "PokeDaisy DS"; g_ver = "1.8.0"; g_size = 7000; g_want = P;
+		f = fopen(g_state, "wb"); fwrite(&h, sizeof h, 1, f); fwrite(st, 1, P, f); fclose(f);
+		CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0],
+		      "2.0.1 DS state in another DS version: still denied");
+		free(st); free(orig);
+	}
+	/* Real states made by the 2.0.1 core (not stored in the repo: they carry a player's save):
+	 * PDDS_REAL_STATES="a.state:b.state" tests them against a core that says 8030190 bytes (the RC core's
+	 * size for HeartGold) and accepts what it is handed. */
+	if (getenv("PDDS_REAL_STATES")) {
+		char *list = strdup(getenv("PDDS_REAL_STATES")), *sv, *one;
+		for (one = strtok_r(list, ":", &sv); one; one = strtok_r(NULL, ":", &sv)) {
+			FILE *src = fopen(one, "rb"); uint8_t *all; long sz; struct hdr hh;
+			if (!src) { CHECK(0, "cannot open %s", one); continue; }
+			fseek(src, 0, SEEK_END); sz = ftell(src); rewind(src);
+			all = malloc(sz); if (fread(all, 1, sz, src) != (size_t)sz) {} fclose(src);
+			memcpy(&hh, all, sizeof hh);
+			fresh(); g_name = "PokeDaisy DS"; g_ver = "1.7.0-beta-desktop"; g_size = 8030190; g_want = hh.payload;
+			src = fopen(g_state, "wb"); fwrite(all, 1, sz, src); fclose(src); free(all);
+			CHECK(diatom_state_load(&g_core, g_state) && g_unserializes == 1 && g_marker_seen && !g_proto[0],
+			      "real 2.0.1 state %s (payload %u, %s): tried and handed to the core", one, hh.payload, hh.ver);
+			printf("  real state %s: %s\n", one, g_unserializes == 1 ? "loaded by the mock core" : "NOT loaded");
+		}
+		free(list);
+	}
 	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x23);
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x23), "PokeDaisy GBA/GBC 0.3: allowed");
 	fresh(); g_name = "DSperate"; g_ver = "4.6.0-lr.1"; put_state("DSperate", "3.3.0-lr.1", SZ, 0x24);

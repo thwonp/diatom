@@ -592,19 +592,20 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 	 * seen here, so it cannot be rolled back. */
 	{ "PPSSPP",    CORE_NEVER },
 	{ "mGBA",      CORE_VARSIZE },
-	{ "PokeDaisy", CORE_VARSIZE },   /* GBA, GBC (mGBA's state) and DS (DSperate's) */
+	{ "PokeDaisy", CORE_VARSIZE },   /* GBA, GBC (mGBA's state) */
+	{ "PokeDaisy DS", CORE_VARSIZE },   /* DSperate's state, padded to its upper bound */
 	{ "DSperate",  CORE_VARSIZE },
 };
 
 /* States known NOT to carry over, by (core name, the version that wrote them):
  * refused exactly as before this change. PokeDaisy DS from plorpOS 2.0.1
- * reports "PokeDaisy DS" / "0.4-one-screen" (the plain "PokeDaisy" row is kept as well) (DSperate engine 3.x); the running one is 4.x and
- * the formats are not known to match, a wrong guess is silent garbage on
- * a core that resets itself on a refusal. PokeDaisy GBA and GBC report "0.3"
+ * reports "PokeDaisy DS" / "0.4-one-screen" (DSperate engine 3.3.0). The pair
+ * "PokeDaisy DS" 0.4-one-screen -> 1.7.0-beta-desktop is the one exception: it
+ * is checked and tried (pdds201_ok, below). PokeDaisy GBA and GBC report "0.3"
  * and stay allowed (same name, so the name alone cannot tell them apart). */
 static const struct { const char *name, *old; } STATE_DENY[] = {
 	{ "PokeDaisy", "0.4-one-screen" },
-	{ "PokeDaisy DS", "0.4-one-screen" },   /* the name the 2.0.1 DS core really reports (strings of the core) */
+	{ "PokeDaisy DS", "0.4-one-screen" },   /* the name the 2.0.1 DS core really reports; but see pdds201_pair */
 };
 
 static bool state_denied(const char *name, const char *old)
@@ -718,6 +719,50 @@ static bool armgba16_fold_cycles(uint8_t *b, uint32_t n)
 	return true;
 }
 
+/* PokeDaisy DS 2.0.1 ("PokeDaisy DS" "0.4-one-screen", DSperate 3.3.0) ->
+ * PokeDaisy DS 1.7.0-beta-desktop (DSperate 4.6.0) (plorpos-202 day-pdconv).
+ *
+ * The payload is [u32 n][DSperate state, n bytes][zeros up to the core's
+ * padded size]. The PokeDaisy wrapper adds nothing of its own to it (its
+ * retro_serialize is DSperate's; the companion, undo and boss states are not
+ * in the file) and DSperate's loader reads exactly n. The state is "DSST", a
+ * u32 format (4 in 3.3.0 and 4.6.0) and chunks (tag, u32 length, body). 4.6
+ * only APPENDS to chunks (SCHD +12: the DsiDsp event; IO +11: sleep, exmemcnt7,
+ * RTC irq flag) and a chunk's reader gives a field it has no bytes for its
+ * default, so a 3.3.0 state loads as it is: no byte is changed. What a 2.0.1
+ * state costs is only the companion's own overlay (it resets on any load).
+ * This checks that the payload really is that shape before the core sees it:
+ * length fits, "DSST" 4 HEAD first, the chunks add up to n exactly, and
+ * everything after n is zero padding. */
+static bool pdds201_ok(const uint8_t *b, uint32_t payload)
+{
+	uint32_t n, fmt, i, len;
+
+	if (payload < 20) return false;
+	memcpy(&n, b, 4);
+	if (n < 16 || n > payload - 4) return false;
+	if (memcmp(b + 4, "DSST", 4) != 0) return false;
+	memcpy(&fmt, b + 8, 4);
+	if (fmt != 4) return false;
+	if (memcmp(b + 12, "HEAD", 4) != 0) return false;
+	for (i = 8; i < n; ) {                           /* chunks, relative to b + 4 */
+		if (n - i < 8) return false;
+		memcpy(&len, b + 4 + i + 4, 4);
+		if (len > n - i - 8) return false;
+		i += 8 + len;
+	}
+	if (i != n) return false;
+	for (i = 4 + n; i < payload; i++)
+		if (b[i]) return false;
+	return true;
+}
+
+static bool pdds201_pair(const char *oname, const char *over, const char *nname, const char *nver)
+{
+	return !strcmp(oname, "PokeDaisy DS") && !strcmp(over, "0.4-one-screen") &&
+	       !strcmp(nname, "PokeDaisy DS") && !strcmp(nver, "1.7.0-beta-desktop");
+}
+
 /* Snapshot, load, roll back. The marker is already down. */
 static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
                              const char **why)
@@ -781,7 +826,8 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		unsigned fl = core_flags(nn);
 
 		if (c->serialize_size && c->serialize &&
-		    ((same && !(fl & CORE_NEVER) && !state_denied(nn, h.core_version)) || (!same && state_alias(h.core_name, nn)))) {
+		    ((same && !(fl & CORE_NEVER) &&
+		      (!state_denied(nn, h.core_version) || pdds201_pair(h.core_name, h.core_version, nn, nv))) || (!same && state_alias(h.core_name, nn)))) {
 			compat = true;
 			window = !same || (fl & CORE_VARSIZE);
 		} else {
@@ -853,6 +899,18 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		ok = false;
 		if (fd >= 0) {
 			close(fd);
+			/* Only the PokeDaisy DS 2.0.1 state in the 1.7 core: checked, not changed. */
+			if (pdds201_pair(h.core_name, h.core_version, si.library_name ? si.library_name : "?",
+			                 si.library_version ? si.library_version : "?") &&
+			    !pdds201_ok(buf, h.payload)) {
+				why = "not the shape of a 2.0.1 DS state, not tried";
+				unlink(marker);
+				logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: %s", h.core_name, h.core_version,
+				      si.library_name, si.library_version, why);
+				compat_notice(path);
+				free(buf);
+				return false;
+			}
 			/* Only the armGBA 1.6 state in arqGBA, once, on this copy. */
 			if (!strcmp(h.core_name, "armGBA") && !strcmp(h.core_version, "1.6") &&
 			    si.library_name && !strcmp(si.library_name, "arqGBA"))
