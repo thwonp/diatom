@@ -223,6 +223,38 @@ static void win_rate(void)
 	if (p_setFrameRate && g_win) p_setFrameRate(g_win, (float)g_fps, 0);
 }
 
+/* One buffer more for the window, for a game with a frame of lead: the driver
+ * takes three, and with all of them on their way to the glass the next present
+ * waited for one to come back (Ocarina on the One35: 741 of 3570 over 5 ms).
+ * The NDK has no call for it, so this is the window's own table, whose layout
+ * every GPU driver is built against (system/window.h); checked by its magic. */
+struct win_abi {
+	int magic, version;
+	void *reserved[4];
+	void (*inc)(void *), (*dec)(void *);
+	uint32_t flags;
+	int min_interval, max_interval;
+	float xdpi, ydpi;
+	intptr_t oem[4];
+	int (*set_interval)(ANativeWindow *, int);
+	void *old1, *old2, *old3;
+	int (*query)(const ANativeWindow *, int, int *);
+	int (*perform)(ANativeWindow *, int, ...);
+};
+static bool g_more, g_more_done;           /* wanted; done for this window */
+
+static void win_more(void)
+{
+	const struct win_abi *a = (const struct win_abi *)g_win;
+	int held = 0, rc;
+
+	g_more_done = true;
+	if (!a || a->magic != 0x5f776e64 /* _wnd */ || !a->query || !a->perform) return;
+	if (a->query(g_win, 3 /* MIN_UNDEQUEUED_BUFFERS */, &held) != 0 || held < 1 || held > 8) return;
+	rc = a->perform(g_win, 4 /* SET_BUFFER_COUNT */, (size_t)held + 4);
+	logf_(DIATOM_LOG_INFO, "display: %d buffers, %d of them the screen's: %s", held + 4, held, rc ? "refused" : "ok");
+}
+
 /* The window current, if there is one; diatom's thread. */
 static bool win_bind(void)
 {
@@ -240,6 +272,7 @@ static bool win_bind(void)
 			win_free();
 		}
 		fresh = true;
+		g_more_done = false;
 	}
 	if (g_es != EGL_NO_SURFACE && !g_bound) {
 		if (eglMakeCurrent(g_dpy, g_es, g_es, g_ctx)) {
@@ -390,6 +423,9 @@ static bool     g_leave_out;               /* the next locked present is not mad
 /* One frame of lead, for a core whose frames now and then take longer than a
  * refresh (N64 on the One35: 12-20 ms): see vsync_wait. */
 static bool     g_ahead;
+static double   g_win_t0;                  /* when this window of 120 began */
+static double   g_pres_ns, g_pres_sum;     /* the last present's time; all of the locked ones' */
+static unsigned g_pres_long;               /* presents over 5 ms: waiting for a free buffer */
 static bool     g_no_lead;                 /* a file `diatom.nolead` in TMPDIR: to compare */
 static double   g_woke;                    /* when the last wait ended: a frame's work counts from here */
 static unsigned g_ahead_quiet, g_long_win, g_long_prev, g_n_ahead, g_work[5];
@@ -446,18 +482,22 @@ static void draw_frame(void)
 void diatom_port_present(const void *src, int w, int h, size_t pitch,
                          diatom_pixfmt fmt, diatom_rect dst, diatom_filter filter)
 {
+	double t0 = (double)now_ns();
+
 	if (!g_vs_run) vs_run(true);
 	/* Uploaded with no window too: a repeat after it is back shows this. */
 	if (src && src != DIATOM_HW_FRAME && w > 0 && h > 0) gkdgl_upload(src, w, h, pitch, fmt);
 	g_last_dst = dst;
 	g_last_linear = filter == DIATOM_FILTER_SHARP;
 	if (!win_bind()) return;
+	if (g_more && !g_more_done) win_more();
 	if (g_leave_out && g_lock_k) { g_leave_out = false; return; }
 	draw_frame();
 	draw_cursor();
 	if (g_ov_until && diatom_port_now_us() < g_ov_until)
 		gkdgl_overlay_draw(g_sw, g_sh, (diatom_rect){ (g_sw - g_ov_w) / 2, g_sh - g_ov_h - g_sh / 24, g_ov_w, g_ov_h });
 	swap();
+	g_pres_ns = (double)now_ns() - t0;
 }
 
 /* The window is let go at every pause and exit: from here the app may take it
@@ -572,23 +612,25 @@ double diatom_port_panel_hz(void)
 	return p > 0 ? 1e9 / p / g_lock_k : 0;
 }
 
-/* A frame's work, from the last wait's end to this one's start. Two windows of
+/* A frame's work, from the last wait's end to this one's start; its present
+ * apart, which waits when every buffer is on its way to the glass. Two windows of
  * 120 frames running with 2 or more over a refresh long: the loop goes one frame
  * ahead, which puts one more buffer in the queue, and a long frame eats into
  * that instead of repeating a picture. It costs a refresh of latency, so only
- * such games get it, and 30 s without a long frame end it. */
-static void work_note(double work, double period)
+ * such games get it, and 30 s without a long frame end it. A window so bad that
+ * the lock would stand down gives the lead at once (vsync_wait). */
+static void work_note(double work, double present, double period)
 {
-	bool lng = work > period;
+	bool lng = work + present > period;
 
 	g_work[work < 0.7 * period ? 0 : work <= period ? 1 : work <= 1.2 * period ? 2 : work <= 1.5 * period ? 3 : 4]++;
 	if (lng) { g_long_win++; g_ahead_quiet = 0; }
-	else if (work < 0.9 * period) g_ahead_quiet++;
+	else if (work + present < 0.9 * period) g_ahead_quiet++;
 	if (g_ahead) {
 		g_n_ahead++;
 		if (g_ahead_quiet > 1800) { g_ahead = false; g_long_prev = 0; }
 	} else if (!g_no_lead && g_long_win >= 2 && g_long_prev >= 2) {
-		g_ahead = true;
+		g_ahead = g_more = true;
 		g_ahead_quiet = 0;
 		g_delay = 0;
 	}
@@ -608,7 +650,10 @@ void diatom_port_vsync_wait(void)
 	if (p <= 0) return;
 	ref += g_delay;
 	now = (double)now_ns();
-	if (g_due != 0) work_note(now - g_woke, g_lock_k * p);
+	if (g_due != 0) work_note(now - g_woke - g_pres_ns, g_pres_ns, g_lock_k * p);
+	g_pres_sum += g_pres_ns;
+	if (g_pres_ns > 5e6) g_pres_long++;
+	g_pres_ns = 0;
 	if (g_due == 0 && g_ph_skip < 30) g_ph_skip = 30;   /* the lock begins: a start, a resume, after fast-forward */
 	due = g_due + g_lock_k * p;
 	due = ref + round((due - ref) / p) * p;     /* onto the panel's grid */
@@ -627,8 +672,17 @@ void diatom_port_vsync_wait(void)
 	g_due = due;
 	g_woke = (double)now_ns();
 	g_n_locked++;
+	if (g_lk_frames == 0) g_win_t0 = now;
 	if (++g_lk_frames >= 120) {
-		if (g_lk_miss > 10) {
+		if (g_lk_miss > 10 && !g_ahead && !g_no_lead) {
+			/* Before giving the lock up, the lead: it takes hold at the next
+			 * wait, which then does not sleep. */
+			g_ahead = g_more = true;
+			g_ahead_quiet = 0;
+			g_delay = 0;
+		} else if (g_ahead ? now - g_win_t0 > 1.03 * 120 * g_lock_k * p : g_lk_miss > 10) {
+			/* With the lead a late frame is often covered: then only a game
+			 * that is slow on average is better off unlocked. */
 			g_lk_off = g_lk_backoff;
 			if (g_lk_backoff < 18000) g_lk_backoff *= 2;
 		} else g_lk_backoff = 600;
@@ -698,9 +752,11 @@ static void glass_begin(void)
 	g_ph_typ = 0;
 	g_ph_slack = PHASE_SLACK;
 	g_ph_n = g_n_missed = g_n_drained = g_ph_strikes = g_ph_since = 0;
-	g_leave_out = g_ahead = false;
+	g_leave_out = g_ahead = g_more = false;
 	g_ahead_quiet = g_long_win = g_long_prev = g_n_ahead = 0;
 	memset(g_work, 0, sizeof g_work);
+	g_pres_ns = g_pres_sum = 0;
+	g_pres_long = 0;
 	g_ph_skip = 60;                    /* a game's first second proves nothing */
 	g_ph_hold = 0;
 	g_ph_back = 600;
@@ -820,8 +876,9 @@ void diatom_port_content_fps(double fps)
 		printf("diatom: panel %.3f Hz: %u frame(s) locked, %u slipped, %u free; start %.1f ms after the refresh, "
 		       "%u latch(es) missed, %u left out\n", p > 0 ? 1e9 / p : 0.0, g_n_locked, g_n_slip, g_n_free,
 		       g_delay / 1e6, g_n_missed, g_n_drained);
-		printf("diatom: work under 70%%/to 100%%/to 120%%/to 150%%/over of a refresh: %u/%u/%u/%u/%u; %u frame(s) with one of lead\n",
-		       g_work[0], g_work[1], g_work[2], g_work[3], g_work[4], g_n_ahead);
+		printf("diatom: work under 70%%/to 100%%/to 120%%/to 150%%/over of a refresh: %u/%u/%u/%u/%u; %u frame(s) with one of lead; "
+		       "present avg %.1f ms, %u over 5\n",
+		       g_work[0], g_work[1], g_work[2], g_work[3], g_work[4], g_n_ahead, g_n_locked ? g_pres_sum / g_n_locked / 1e6 : 0.0, g_pres_long);
 		if (g_glass && g_g_shown)
 			printf("diatom: glass: %u shown, %u never shown, up for 0/1/2/3/4/5+ refreshes %u/%u/%u/%u/%u/%u, "
 			       "poll to glass %.1f ms, swap to glass %.1f ms\n", g_g_shown, g_g_lost,
