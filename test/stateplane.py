@@ -49,14 +49,17 @@ for _ in range(100):
 
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(SOCK)
 buf = b""
-def lines(timeout=3.0):
+def lines(timeout=3.0, until=None):
     global buf
     s.settimeout(timeout)
     end = time.time() + timeout
     while time.time() < end:
         if b"\n" in buf:
             l, buf = buf.split(b"\n", 1)
-            yield l.decode().strip(); end = time.time() + 0.25; continue
+            l = l.decode().strip(); yield l
+            if until and not l.startswith(until): continue
+            if until: s.settimeout(0.25); until = None
+            end = time.time() + 0.25; continue
         try: d = s.recv(65536)
         except socket.timeout: return
         if not d: return
@@ -64,6 +67,11 @@ def lines(timeout=3.0):
 def send(m):
     s.sendall((m + "\n").encode()); time.sleep(0.35)
 def drain(t=1.0): return [l for l in lines(t) if l]
+def drain_exit():
+    """Up to EXIT, however long: the exit state is synced to the disk first, and
+    on a machine that is building something that takes seconds."""
+    return [l for l in lines(60.0, "EXIT") if l]
+def stop(): send("STOP"); return drain_exit()
 
 fails = []
 def check(name, got, want):
@@ -242,7 +250,7 @@ check("setlevel with max refused the same", drain(), ["ERROR\tcode=bad_level\tms
 
 send("RESET"); check("reset while running", drain(), ["RESETDONE"])
 
-send("STOP"); print("STOP ->", drain(2.0))
+print("STOP ->", stop())
 
 # --- ADR-0024: session persistence over the protocol -----------------------
 import tempfile, pathlib
@@ -251,7 +259,7 @@ st, pv = f"{tmp}/game.state", f"{tmp}/game.bmp"
 
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\texit_state={st}\tpreview={pv}")
 print("RUN(persist) ->", drain(3.0))
-send("STOP"); got = drain(3.0)
+got = stop()
 check_that("exit emits PREVIEW then EXIT, in that order",
            len(got) >= 2 and got[-2].startswith("PREVIEW\tpath=") and got[-1].startswith("EXIT"),
            got)
@@ -282,7 +290,7 @@ check("a truncated format 2 state is refused", drain(),
       [f"ERROR\tcode=state_rejected\tmsg={cut}"])
 # pause writes the preview BEFORE announcing PAUSED - the order is the contract
 before = pathlib.Path(pv).stat().st_mtime_ns
-send("STOP"); drain(2.0)
+stop()
 
 # --- RUN save=: a save dir per game (plorpos-aev) ---------------------------
 # The stub writes stubcore.probe into whatever GET_SAVE_DIRECTORY says, which
@@ -292,25 +300,25 @@ os.mkdir(per_game)
 for f in (f"{SAVE_DEFAULT}/stubcore.probe",):
     if os.path.exists(f): os.unlink(f)
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\tsave={per_game}")
-drain(3.0); send("STOP"); drain(2.0)
+drain(3.0); stop()
 check_that("RUN save= is the dir the core is given",
            os.path.exists(f"{per_game}/stubcore.probe")
            and not os.path.exists(f"{SAVE_DEFAULT}/stubcore.probe"),
            os.listdir(per_game) + os.listdir(SAVE_DEFAULT))
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so")
-drain(3.0); send("STOP"); drain(2.0)
+drain(3.0); stop()
 check_that("the next RUN without save= is back on --save",
            os.path.exists(f"{SAVE_DEFAULT}/stubcore.probe"), os.listdir(SAVE_DEFAULT))
 # --- RUN mode=: the first frame in the game's own mode (TortOS 2026-10-25) --
 # SETDISPLAY after RUN lands after the warmup's three frames, so a GBA in
 # Aspect or a DS layout flashed full-screen first. The mode rides on RUN.
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\tmode=integer")
-got = drain(3.0); send("STOP"); drain(2.0)
+got = drain(3.0); stop()
 disp = [l for l in got if l.startswith("DISPLAY\t")]
 check_that("RUN mode= is the mode of the first DISPLAY",
            disp and disp[0].startswith("DISPLAY\tmode=integer"), got)
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\tmode=nonsense")
-got = drain(3.0); send("STOP"); drain(2.0)
+got = drain(3.0); stop()
 disp = [l for l in got if l.startswith("DISPLAY\t")]
 check_that("an unknown RUN mode= falls back to the start mode",
            disp and disp[0].startswith("DISPLAY\tmode=stretch")
@@ -325,7 +333,7 @@ for n, name in enumerate(("first", "second", "third"), 1):
     open(rom, "wb").write(b"\0" * 16)
     send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\trom={rom}")
     drain(3.0)                      # frame 30 is at 0.5 s; the writer runs by 1 s
-    send("STOP"); drain(2.0)
+    stop()
     check_that(f"the {name} game in this resident wrote its .srm",
                os.path.exists(f"{SAVE_DEFAULT}/{name}.srm"),
                os.listdir(SAVE_DEFAULT))
@@ -345,12 +353,12 @@ send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\trom={rom}\tdisc=1")
 drain(2.0)
 send("DISC"); check("RUN with disc=1 starts on the second disc", drain(),
       ["DISC\tindex=1\tcount=2\ttray=closed\tlabel=Stub Disc 2"])
-send("STOP"); drain(2.0)
+stop()
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\trom={rom}")
 drain(2.0)
 send("DISC"); check("and the next RUN without it is back on the first", drain(),
       ["DISC\tindex=0\tcount=2\ttray=closed\tlabel=Stub Disc 1"])
-send("STOP"); drain(2.0)
+stop()
 
 # --- ADR-0026: achievements over the protocol ------------------------------
 # The unit test (make check-cheevos) proves the mapping and the evaluation.
@@ -493,7 +501,7 @@ send("SETDISC\tindex=2"); check("an image the game does not have is refused, and
       drain(), ["ERROR\tcode=bad_disc\tmsg=2",
                 "DISC\tindex=1\tcount=2\ttray=closed\tlabel=Stub Disc 2"])
 
-send("STOP"); got = drain(3.0)
+got = stop()
 check_that("the game still ends normally after all that",
            any(l.startswith("EXIT") for l in got), got)
 
@@ -501,7 +509,7 @@ check_that("the game still ends normally after all that",
 # game like a STOP: STOPPING before the exit saves, or the launcher's KILL lands
 # in them (TortOS plorpos-d4g6).
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so"); drain(3.0)
-p.terminate(); got = drain(3.0)
+p.terminate(); got = drain_exit()
 check("a TERM says STOPPING, then EXIT",
       [l.split("\t")[0] for l in got if l.startswith(("STOPPING", "EXIT"))], ["STOPPING", "EXIT"])
 s.close(); p.wait(timeout=5)
