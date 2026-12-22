@@ -215,6 +215,76 @@ static void test_kept(void)
 	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 }
 
+/* ---- a whole state of another version and another size is kept too -----------
+ * "Saturn 1" writes SZ bytes, "Saturn 2" SZ + 40; neither takes the other's. */
+static void saturn(int v)
+{
+	g_name = "Saturn"; g_ver = v == 1 ? "1" : v == 2 ? "2" : "3";
+	g_size = g_want = SZ + 40 * (v - 1);
+}
+static bool play(int v, uint8_t fill, bool lazy) { saturn(v); return session(-1, fill, lazy); }
+static bool said(const char *code) { char b[80]; snprintf(b, sizeof b, "NOTICE\tcode=%s\t", code); return !strncmp(g_proto, b, strlen(b)); }
+static void clean(void) { fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp); }
+
+static void test_kept_size(void)
+{
+	int lazy, i;
+
+	for (lazy = 0; lazy < 2; lazy++) {
+		clean();
+		CHECK(!play(1, 0x21, lazy) && !g_proto[0], "size: first play");
+		CHECK(!play(2, 0x31, lazy) && g_unserializes == 0 && said("state_kept"), "size: the new core is not asked, the player is told it is kept");
+		CHECK(exists(g_kept) && get_byte(g_kbmp) == 0x21 && get_byte(g_bmp) == 0x31, "size: ...and it is, with its picture");
+		CHECK(play(2, 0x32, lazy) && !g_proto[0] && get_byte(g_kbmp) == 0x21, "size: the new core goes on from its own, nothing said");
+		CHECK(play(1, 0, lazy) && mem_is(0x21) && !g_proto[0] && get_byte(g_bmp) == 0x21 && get_byte(g_kbmp) == 0x32,
+		      "size: the old core back: its state swaps back in, picture too");
+		CHECK(play(2, 0, lazy) && mem_is(0x32), "size: and the new one's again");
+		CHECK(files_in_dir() == 4, "size: one kept state and its picture (%d files)", files_in_dir());
+	}
+
+	/* never saved over: untouched; no exit state of the new core either */
+	clean(); play(1, 0x21, false); play(2, 0, false);
+	CHECK(exists(g_state) && !exists(g_kept) && get_byte(g_bmp) == 0x21, "size: nothing moves before a save");
+
+	/* two that do not fit: the newer one, from the slot, is the one kept */
+	clean(); play(1, 0x21, false); play(2, 0x31, false);
+	CHECK(!play(3, 0x41, false) && said("state_kept"), "size: a third size");
+	CHECK(play(2, 0, false) && mem_is(0x31), "size: the newer of the two was kept");
+
+	/* the kept one fits and only its BIOS is wrong; the slot's does not fit: the kept one stays, and nobody is told otherwise */
+	clean(); saturn(1); session(0, 0x20, false); session(1, 0x21, false);   /* kept: BIOS 0 */
+	put_state("Saturn", "0", SZ - 40, 0x55); g_unserializes = 0; g_proto[0] = 0;
+	CHECK(!session(1, 0x23, false) && said("state_compat_failed"), "size: a worse one does not take the kept one's place: said as not loaded, not as kept");
+	CHECK(session(0, 0, false) && mem_is(0x20), "...and the kept one still comes back");
+
+	/* the other way round: refused by the core beats one that does not fit */
+	clean(); saturn(1); session(0, 0x20, false);
+	put_state("Saturn", "0", SZ - 40, 0x55); rename(g_state, g_kept); saturn(1); session(0, 0x20, false);
+	CHECK(!session(1, 0x21, false) && said("state_kept") && session(0, 0, false) && mem_is(0x20), "size: a refused one replaces a kept one that does not fit");
+
+	/* not whole: empty, cut, a length that is not its header's; both formats */
+	for (i = 0; i < 5; i++) {
+		static const char *const W[] = { "empty", "cut", "too long", "no payload", "cut LZ4" };
+		struct stat st;
+
+		clean(); saturn(2);
+		if (i == 4) put_state_lz4("Saturn", "1", SZ, 0x21);
+		else put_state("Saturn", "1", i == 3 ? 0 : SZ, 0x21);
+		stat(g_state, &st);
+		if (i == 0 && truncate(g_state, 0)) {}
+		if ((i == 1 || i == 4) && truncate(g_state, st.st_size - 1)) {}
+		if (i == 2 && truncate(g_state, st.st_size + 1)) {}
+		CHECK(!session(-1, 0x31, false) && !said("state_kept") && !exists(g_kept), "size: %s: not kept, not said to be", W[i]);
+	}
+	/* an LZ4 one that is whole is kept */
+	clean(); saturn(2); put_state_lz4("Saturn", "1", SZ, 0x21);
+	CHECK(!session(-1, 0x31, false) && said("state_kept") && exists(g_kept), "size: a whole LZ4 state is kept");
+	/* a damaged one never takes a good kept one's place */
+	put_byte(g_state, 1);
+	CHECK(!session(-1, 0x32, false) && !g_proto[0] && play(1, 0, false) && mem_is(0x21), "size: a damaged slot leaves the kept one alone");
+	clean();
+}
+
 int main(void)
 {
 	snprintf(g_dir, sizeof g_dir, "/tmp/diatom-statecompat-%d", (int)getpid());
@@ -468,6 +538,7 @@ int main(void)
 
 	/* 8b. a refused state is kept beside the next save, and comes back. */
 	test_kept();
+	test_kept_size();
 
 	/* 9. rollback refused too: the game is reset rather than left broken. */
 	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x99); g_accept = false; g_size = SZ;

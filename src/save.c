@@ -393,8 +393,14 @@ static void marker_clear(const char *path)
  * file per state, never more: a newer refused one replaces it.
  *
  * Moved at the save and not at the refusal, so a crash in between leaves the
- * slot as it was and the launcher's list never loses a slot. A state refused
- * for its header or its size is not kept: no later run could load it. */
+ * slot as it was and the launcher's list never loses a slot.
+ *
+ * The same for a whole state of another version whose size this core does not
+ * take: the core is never asked, but the state is the player's, and a build
+ * that takes it finds it again. With a kept one already there, the state in
+ * the slot (the newer) replaces it, unless the kept one is of a size this core
+ * takes and the slot's is not. Not kept: a damaged file, and one its header
+ * rules out (another core's, STATE_DENY, CORE_NEVER). */
 static int refused_find(const char *path)
 {
 	int i;
@@ -902,7 +908,10 @@ static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
 	return ok;
 }
 
-enum { LOAD_NO, LOAD_OK, LOAD_REFUSED };   /* REFUSED: read, and the core said no */
+/* Worst to best. NO: absent, damaged, or ruled out by its header. UNFIT: a
+ * whole state of another version, of a size this one does not take. REFUSED:
+ * the core said no. */
+enum { LOAD_NO, LOAD_UNFIT, LOAD_REFUSED, LOAD_OK };
 
 /* *tell: the player should hear that an older version's state did not load. */
 static int state_load_file(diatom_core *c, const char *path, bool *tell)
@@ -971,20 +980,12 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 			*tell = true;
 			return LOAD_NO;
 		}
-		if (!state_compat_size_ok(h.payload, c->serialize_size(), window)) {
-			logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: size %u does not fit (core %zu), not tried",
-			      h.core_name, h.core_version, nn, nv, (unsigned)h.payload,
-			      c->serialize_size());
-			fclose(f);
-			*tell = true;
-			return LOAD_NO;
-		}
 	}
 	buf = malloc(h.payload);
 	if (!buf) { fclose(f); return LOAD_NO; }
+	/* What follows the header: the LZ4 block, or the raw payload. */
+	if (fseek(f, 0, SEEK_END) == 0) zn = ftell(f) - (long)sizeof h;
 	if (h.version == STATE_VERSION) {
-		/* The block is the rest of the file. */
-		if (fseek(f, 0, SEEK_END) == 0) zn = ftell(f) - (long)sizeof h;
 		if (zn > 0 && zn <= LZ4_MAX_INPUT_SIZE &&
 		    fseek(f, (long)sizeof h, SEEK_SET) == 0 && (z = malloc((size_t)zn)) &&
 		    fread(z, 1, (size_t)zn, f) == (size_t)zn &&
@@ -996,12 +997,26 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 			ok = false;
 		free(z);
 	} else
-		ok = fread(buf, 1, h.payload, f) == h.payload;
+		ok = fseek(f, (long)sizeof h, SEEK_SET) == 0 &&
+		     fread(buf, 1, h.payload, f) == h.payload;
 	fclose(f);
 	if (!ok) {
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
 		free(buf);
 		return LOAD_NO;
+	}
+
+	/* After the read, so only a whole state counts as one worth keeping. */
+	if (compat && !state_compat_size_ok(h.payload, c->serialize_size(), window)) {
+		bool whole = h.payload && (h.version == STATE_VERSION || zn == (long)h.payload);
+
+		logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: size %u does not fit (core %zu), not tried",
+		      h.core_name, h.core_version, si.library_name ? si.library_name : "?",
+		      si.library_version ? si.library_version : "?", (unsigned)h.payload,
+		      c->serialize_size());
+		free(buf);
+		*tell = true;
+		return whole ? LOAD_UNFIT : LOAD_NO;
 	}
 
 	if (compat) {
@@ -1060,20 +1075,23 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 bool diatom_state_load(diatom_core *c, const char *path)
 {
 	char kept[1100];
-	bool tell = false, quiet = false;
-	int  r;
+	bool tell = false, quiet = false, keep;
+	int  r, k = LOAD_NO;
 
 	if (!c->unserialize || !path) return false;
 	diatom_state_wait();
 	r = state_load_file(c, path, &tell);
 	if (r != LOAD_OK && snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept &&
-	    access(kept, F_OK) == 0 && state_load_file(c, kept, &quiet) == LOAD_OK) {
+	    access(kept, F_OK) == 0 && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
 		kept_swap(path);
 		logf_(DIATOM_LOG_INFO, "state: the kept one loaded, back as %s", path);
 		r = LOAD_OK;
 	}
-	refused_set(path, r == LOAD_REFUSED);
-	if (r == LOAD_REFUSED) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
+	/* Worth keeping, and no worse than what is kept already: a state this core
+	 * reads and only its BIOS rules out is not given up for one it cannot. */
+	keep = r != LOAD_OK && r != LOAD_NO && r >= k;
+	refused_set(path, keep);
+	if (keep) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
 	else if (r != LOAD_OK && tell) compat_notice(path);
 	return r == LOAD_OK;
 }
