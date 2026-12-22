@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-options check-statecompat
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-pacedebt check-options check-statecompat
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -528,6 +528,16 @@ $(BUILD)/dslayout-test: test/dslayout_test.c src/scale.c src/diatom.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/dslayout_test.c src/scale.c
 .PHONY: check-dslayout
+
+# The paced port's frame-skip rule on a simulated panel (TortOS plorpos-lti4). Host compiler.
+check-pacedebt: $(BUILD)/pacedebt-test
+	@./$(BUILD)/pacedebt-test
+
+$(BUILD)/pacedebt-test: test/pacedebt_test.c src/pacedebt.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/pacedebt_test.c -lm
+.PHONY: check-pacedebt
 
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -
 # Diatom paces to the core's frame rate, so 300 frames costs five seconds of
