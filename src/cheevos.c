@@ -79,6 +79,10 @@ static size_t          g_mapped;     /* of which readable */
  * report contradicting the warning printed one line above it. */
 static bool g_used_map;
 
+/* What the core last said its system RAM was; see follow_system_ram(). */
+static uint8_t *g_ram;
+static size_t   g_ram_size;
+
 static unsigned g_console;
 static bool     g_supported = true;  /* until a core says otherwise */
 static bool     g_support_stated;    /* ...and whether it ever said anything */
@@ -512,6 +516,7 @@ static size_t resolve_now(diatom_core *c)
 	g_mapped = 0;
 
 	g_used_map = false;
+	core_memory(c, RETRO_MEMORY_SYSTEM_RAM, &g_ram, &g_ram_size);
 
 	if (!regions || regions->num_regions == 0) {
 		map_without_regions(c);
@@ -580,6 +585,24 @@ size_t diatom_cheevos_resolve(diatom_core *c)
 	resolve_now(c);
 	report();
 	return g_mapped;
+}
+
+/* A core without a memory map can only be asked again. PPSSPP boots the PSP
+ * inside retro_run, frames after the load, so at the load it has no RAM to
+ * show; and a reset unmaps that RAM and maps it anew, perhaps elsewhere. So
+ * the question is put every frame, and the spans laid out again when the
+ * answer moves. */
+static void follow_system_ram(void)
+{
+	const size_t before = g_mapped;
+	uint8_t *data;
+	size_t   size;
+
+	if (!g_core || g_used_map) return;
+	core_memory(g_core, RETRO_MEMORY_SYSTEM_RAM, &data, &size);
+	if (data == g_ram && size == g_ram_size) return;
+	resolve_now(g_core);
+	if (g_mapped != before) report();
 }
 
 /* ---------------------------------------------------------------- reading */
@@ -793,7 +816,7 @@ int diatom_cheevos_load(const char *path)
 	if (ok && g_mapped == 0)
 		diatom_port_log(DIATOM_LOG_WARN,
 		                "cheevos: a set is loaded but no memory resolved; "
-		                "nothing will be evaluated");
+		                "nothing is evaluated until the core has some");
 	return ok;
 }
 
@@ -802,7 +825,9 @@ void diatom_cheevos_frame(void)
 	/* Both guards matter. Without a set there is nothing to do; without
 	 * memory, every peek returns zero and the runtime would happily conclude
 	 * things about a console that is not there. */
-	if (!g_rt_live || g_mapped == 0) return;
+	if (!g_rt_live) return;
+	follow_system_ram();
+	if (g_mapped == 0) return;
 
 	rc_runtime_do_frame(&g_rt, on_event, diatom_cheevos_peek, NULL, NULL);
 }

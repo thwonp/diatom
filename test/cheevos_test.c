@@ -597,6 +597,77 @@ static void test_undersized_system_ram(void)
 	      "the last byte of EWRAM, past the 32 KB the core reported");
 }
 
+/* PPSSPP has no RAM to show until it has booted, inside retro_run, and a reset
+ * maps it again somewhere else (plorpos-kvzz.1). Neither comes with a memory
+ * map, so nothing tells Diatom but the core's next answer. */
+static uint8_t *g_psp_ram;
+static size_t   g_psp_size;
+
+static void *psp_data(unsigned id)
+{
+	return id == RETRO_MEMORY_SYSTEM_RAM ? g_psp_ram : NULL;
+}
+
+static size_t psp_size(unsigned id)
+{
+	return id == RETRO_MEMORY_SYSTEM_RAM ? g_psp_size : 0;
+}
+
+static void test_late_ram(void)
+{
+	const size_t MB32 = 32u << 20;
+	uint8_t *a = calloc(1, MB32), *b = calloc(1, MB32);
+
+	printf("RAM that appears after the load, and moves, PSP:\n");
+	if (!a || !b) { CHECK(false, "out of memory"); free(a); free(b); return; }
+	console_reset();
+	g_core.get_memory_data = psp_data;
+	g_core.get_memory_size = psp_size;
+	g_psp_ram = NULL;
+	g_psp_size = 0;
+	diatom_cheevos_set_console(RC_CONSOLE_PSP);
+	CHECK(diatom_cheevos_resolve(&g_core) == 0, "nothing to read before the boot");
+
+	/* 0x08800000 on the PSP is 0x00800000 to RetroAchievements. The second
+	 * is true of memory that is not there, and must not fire before it is. */
+	write_set("501\t0xX00800010=7\n502\t0xH00800020=0_0xH00800021=1\n"
+	          "503\t0xH00800030=0\n");
+	CHECK(diatom_cheevos_load(g_set_path) == 3, "the set should load");
+	sent_clear();
+	diatom_cheevos_frame();
+	CHECK(!sent_starting("CHEEVO\t"), "evaluated with no memory");
+
+	a[0x00800030] = 1;
+	g_psp_ram = a;
+	g_psp_size = MB32;
+	diatom_cheevos_frame();
+	CHECK(diatom_cheevos_mapped_bytes() == MB32 &&
+	      diatom_cheevos_total_bytes() == 2 * MB32,
+	      "32 MB readable, the PSP-2000's other 32 MB a hole");
+	a[0x00800010] = 7;
+	diatom_cheevos_frame();
+	CHECK(sent("CHEEVO\tid=501\tstate=unlocked"), "the late RAM was not read");
+	CHECK(!sent_starting("CHEEVO\tid=503"), "fired on memory that was not there");
+
+	/* A reset: gone, then back elsewhere. */
+	g_psp_ram = NULL;
+	diatom_cheevos_frame();
+	CHECK(diatom_cheevos_mapped_bytes() == 0, "still holding RAM the core unmapped");
+	g_psp_ram = b;
+	b[0x00800030] = 1;
+	diatom_cheevos_frame();
+	a[0x00800021] = 1;
+	diatom_cheevos_frame();
+	CHECK(!sent_starting("CHEEVO\tid=502"), "reading the old block");
+	b[0x00800021] = 1;
+	diatom_cheevos_frame();
+	CHECK(sent("CHEEVO\tid=502\tstate=unlocked"), "not reading the new block");
+
+	console_reset();
+	free(a);
+	free(b);
+}
+
 int main(void)
 {
 	printf("cheevos: address space and evaluation\n");
@@ -608,6 +679,7 @@ int main(void)
 	test_runtime_reset();
 	test_no_game_no_questions();
 	test_undersized_system_ram();
+	test_late_ram();
 	measure_cost();
 	if (g_set_path[0]) unlink(g_set_path);
 
