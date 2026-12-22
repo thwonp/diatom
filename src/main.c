@@ -2352,8 +2352,10 @@ static int run_session_inner(const diatom_session *sn)
 	 * from here the launcher must stop drawing. Announced before the warmup,
 	 * because the warmup already puts frames on the panel. */
 	st3 = diatom_port_now_us();
+#if !defined(PLATFORM_ANDROID)   /* there: after the warmup, below */
 	diatom_proto_send("RUNNING");
 	g_phase = PHASE_RUNNING;   /* a crash from here on is EXIT, not ERROR */
+#endif
 
 	/* A set sent with RUN is watched from the first frame. A launcher that is
 	 * still fetching one sends SETCHEEVOS when it arrives; both paths run the
@@ -2410,6 +2412,20 @@ static int run_session_inner(const diatom_session *sn)
 			core_run();
 			present_frame(true);
 		}
+#if defined(PLATFORM_ANDROID)
+		/* The launcher raises our surface at RUNNING, and until then what is
+		 * presented here is seen by nobody: so RUNNING waits for a picture.
+		 * PPSSPP drew its first one some 15 frames after a state load, which
+		 * was a quarter of a second of black over the shelf. */
+		while (!g_frame_fresh && w < 90 && diatom_port_now_us() - w0 < 500000) {
+			core_run();
+			w++;
+			if (g_frame_fresh) present_frame(true);
+		}
+		if (w > 3) printf("diatom: first picture after %d frames\n", w);
+		diatom_proto_send("RUNNING");
+		g_phase = PHASE_RUNNING;
+#endif
 		g_audio_warmup = false;
 		st4 = diatom_port_now_us();
 		printf("diatom: warmup 3 frames in %.1f ms\n", (st4 - w0) / 1000.0);
