@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-pacedebt check-options check-statecompat
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-options check-statecompat
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -528,6 +528,16 @@ $(BUILD)/dslayout-test: test/dslayout_test.c src/scale.c src/diatom.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/dslayout_test.c src/scale.c
 .PHONY: check-dslayout
+
+# Replacing a file on the old vendor exFAT driver, stopped after each step (TortOS plorpos-7ny.48). Host compiler.
+check-replace: $(BUILD)/replace-test
+	@./$(BUILD)/replace-test
+
+$(BUILD)/replace-test: test/replace_test.c src/replace.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/replace_test.c -lpthread
+.PHONY: check-replace
 
 # The paced port's frame-skip rule on a simulated panel (TortOS plorpos-lti4). Host compiler.
 check-pacedebt: $(BUILD)/pacedebt-test

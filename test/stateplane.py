@@ -19,16 +19,18 @@ hardware by `protodrive --state`.
 
     python3 test/stateplane.py
 """
-import socket, subprocess, sys, time, os
+import atexit, socket, subprocess, sys, time, os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SOCK = "/tmp/diatom-stateplane.sock"
+SOCK = f"/tmp/diatom-stateplane-{os.getpid()}.sock"   # two worktrees may run this at once
 if os.path.exists(SOCK): os.unlink(SOCK)
 
 # What went to the device, for the quiet check at the end: the stub core's
 # tone as the port was handed it, after the resampler and after quiet.
-TAP = "/tmp/diatom-stateplane-tap"
-for ext in (".in.raw", ".out.raw"):
-    if os.path.exists(TAP + ext): os.unlink(TAP + ext)
+TAP = f"/tmp/diatom-stateplane-{os.getpid()}-tap"
+def tidy():
+    for f in (SOCK, TAP + ".in.raw", TAP + ".out.raw"):
+        if os.path.exists(f): os.unlink(f)
+atexit.register(tidy)
 # Headless and silent, as in proto.py: otherwise a window opens and the stub
 # core's tone plays through the speakers. --tap-audio still sees every sample.
 ENV = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",

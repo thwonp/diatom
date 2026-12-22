@@ -37,6 +37,7 @@
 #include "dpadstick.h"
 #include "pacedebt.h"
 #include "rewind.h"
+#include "replace.h"
 
 /* --- the frame the core last handed us ----------------------------------- */
 static void       *g_frame;
@@ -3250,6 +3251,7 @@ int main(int argc, char **argv)
 	if (!g_policy.system_dir) g_policy.system_dir = ".";
 	if (!g_policy.save_dir)   g_policy.save_dir   = ".";
 	g_save_default = g_policy.save_dir;
+	replace_restore(g_policy.save_dir);
 	g_policy.pixfmt = DIATOM_PIX_RGB565;   /* libretro's default is 0RGB1555,
 	                                          which Diatom refuses; every core
 	                                          measured picked RGB565 anyway */

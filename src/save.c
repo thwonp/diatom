@@ -31,6 +31,7 @@
 #include "cheevos.h"
 #include "diatom.h"
 #include "lz4.h"
+#include "replace.h"
 
 /* What a hard power cut or a crash can cost, at most. Was 1 s, which games
  * that use battery RAM as work RAM (Final Fantasy, Kirby's Adventure) turned
@@ -106,7 +107,7 @@ static void logf_(diatom_log_level lvl, const char *fmt, ...)
 #define REFUSED_MAX 8                    /* the launcher's Auto and six slots, and one */
 static char g_refused[REFUSED_MAX][1088];
 
-/* write, fsync, rename, sync. The rename is what makes it atomic: a power cut
+/* write, fsync, rename, sync (replace.h has the last two). The rename is what makes it atomic: a power cut
  * can lose the new save but can never corrupt the old one. fsync measured free
  * on this filesystem, so there is no argument for skipping it. The sync is for
  * the rename: without it the new directory entry reaches the card only with
@@ -135,12 +136,11 @@ static bool write_atomic(const char *path, const void *data, size_t n)
 	}
 	fsync(fd);
 	close(fd);
-	if (rename(tmp, path) != 0) {
+	if (replace_file_sync(tmp, path) != 0) {
 		logf_(DIATOM_LOG_ERROR, "save: rename %s: %s", path, strerror(errno));
 		unlink(tmp);
 		return false;
 	}
-	sync();
 	return true;
 }
 
@@ -429,10 +429,10 @@ static bool kept_move(const char *path, bool aside)
 	char k[1100], b[1100], bk[1110];
 
 	if (snprintf(k, sizeof k, "%s.kept", path) >= (int)sizeof k) return false;
-	if (rename(aside ? path : k, aside ? k : path) != 0) return false;
+	if (replace_file_sync(aside ? path : k, aside ? k : path) != 0) return false;
 	if (state_bmp(path, b, sizeof b)) {
 		snprintf(bk, sizeof bk, "%s.kept", b);
-		if (rename(aside ? b : bk, aside ? bk : b) != 0) unlink(aside ? bk : b);
+		if (replace_file_sync(aside ? b : bk, aside ? bk : b) != 0) unlink(aside ? bk : b);
 	}
 	return true;
 }
@@ -469,10 +469,10 @@ static void kept_swap(const char *path)
 	kept_move(path, false);
 	if (!had) return;
 	snprintf(to, sizeof to, "%s.kept", path);
-	rename(t, to);
+	replace_file_sync(t, to);
 	if (b[0]) {
 		snprintf(to, sizeof to, "%s.kept", b);
-		rename(bt, to);
+		replace_file_sync(bt, to);
 	}
 }
 
@@ -964,7 +964,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 			char aside[sizeof marker + 16];
 			snprintf(aside, sizeof aside, "%s.unloadable", path);
 			fclose(f);
-			if (rename(path, aside) != 0) unlink(path);
+			if (replace_file_sync(path, aside) != 0) unlink(path);
 			unlink(marker);
 			logf_(DIATOM_LOG_ERROR, "state: %s %s -> %s %s: the last try did not return; set aside (%s)",
 			      h.core_name, h.core_version, nn, nv, aside);

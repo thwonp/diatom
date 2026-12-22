@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "diatom_port.h"
+#include "replace.h"
 #include "stb_image_write.h"
 
 bool shot_write_bmp(const char *path, const uint8_t *rgb, int w, int h)
@@ -120,7 +121,7 @@ static void *writer(void *arg)
 		ok = fflush(f) == 0 && ok && !ferror(f);
 		ok = fsync(fileno(f)) == 0 && ok;
 		ok = fclose(f) == 0 && ok;
-		ok = ok && rename(part, j->path) == 0;
+		ok = ok && replace_file(part, j->path) == 0;
 		if (!ok) unlink(part);
 	}
 	fprintf(stderr, "diatom: screenshot %s %s (%dx%d, grab %.1f ms, write %.0f ms)\n",
