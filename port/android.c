@@ -780,7 +780,7 @@ void diatom_port_input_poll(void)
 	if (!g_page && g_shm_path[0]) g_page = pd_input_open(g_shm_path, false);
 	memset(g_ax, 0, sizeof g_ax);
 	if (g_page && g_page->magic == PD_INPUT_MAGIC && atomic_load(&g_page->focus)) {
-		b = atomic_load(&g_page->buttons);
+		b = atomic_load(&g_page->buttons) | atomic_exchange(&g_page->pressed, 0);
 		g_ax[0] = atomic_load(&g_page->lx);
 		g_ax[1] = atomic_load(&g_page->ly);
 		g_ax[2] = atomic_load(&g_page->rx);
