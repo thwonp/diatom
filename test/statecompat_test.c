@@ -44,6 +44,7 @@ static bool    g_accept = true, g_corrupt_on_refuse;
 static bool    g_crash_inside;     /* _exit() from inside unserialize */
 static bool    g_marker_seen;      /* the marker existed during unserialize */
 static bool    g_serialize_fails;
+static int     g_bios = -1;         /* >= 0: takes only states whose first byte has this bit 0 (a DS core and its BIOS) */
 static char    g_marker_path[1200];
 static int     g_unserializes;
 
@@ -65,6 +66,7 @@ static bool   c_unser(const void *d, size_t n)
 		if (g_corrupt_on_refuse) memset(g_mem, 0xEE, SZ);  /* a partial write */
 		return false;
 	}
+	if (g_bios >= 0 && (((const uint8_t *)d)[0] & 1) != g_bios) return false;
 	if (n != g_want) return false;
 	memcpy(g_mem, d, n < sizeof g_mem ? n : sizeof g_mem);
 	return true;
@@ -107,13 +109,111 @@ static void fresh(void)
 	g_name = "PokeDaisy"; g_ver = "1.7.0-beta-desktop";
 	g_size = SZ; g_want = SZ; g_accept = true; g_corrupt_on_refuse = false; g_crash_inside = false;
 	g_serialize_fails = false; g_marker_seen = false; g_unserializes = 0; g_resets = 0;
-	g_cheevo_resets = 0; g_proto[0] = 0;
+	g_cheevo_resets = 0; g_proto[0] = 0; g_bios = -1;
 	unlink(g_state); unlink(g_unload);
 	snprintf(g_marker_path, sizeof g_marker_path, "%s.loading", g_state);
 	unlink(g_marker_path);
 }
 static bool mem_is(uint8_t v) { for (int i = 0; i < SZ; i++) if (g_mem[i] != v) return false; return true; }
 static bool exists(const char *p) { return access(p, F_OK) == 0; }
+
+/* ---- a state the core refused is kept (plorpos-0spp.53) --------------------
+ * A "BIOS" of 0 or 1 and states whose bytes carry it. A picture is a one-byte
+ * file holding its state's fill, so each check sees the picture followed. */
+static char g_bmp[300], g_kept[330], g_kbmp[330];
+
+static void put_byte(const char *p, int v) { FILE *f = fopen(p, "wb"); fputc(v, f); fclose(f); }
+static int  get_byte(const char *p) { FILE *f = fopen(p, "rb"); int v = f ? fgetc(f) : -1; if (f) fclose(f); return v; }
+static int  files_in_dir(void)
+{
+	char cmd[400]; int n = -1; FILE *f;
+	snprintf(cmd, sizeof cmd, "ls -A %s | wc -l", g_dir);
+	if ((f = popen(cmd, "r"))) { if (fscanf(f, "%d", &n) != 1) n = -1; pclose(f); }
+	return n;
+}
+/* The game from RUN to EXIT: loaded or not, played on to `fill`, saved, and the launcher's picture after it. */
+static bool session(int bios, uint8_t fill, bool lazy)
+{
+	bool r;
+	g_bios = bios; g_proto[0] = 0;
+	memset(g_mem, 0x10 | bios, SZ);
+	diatom_save_init(&g_core, g_dir, "g.nds");
+	r = diatom_state_load(&g_core, g_state);
+	if (fill) {
+		memset(g_mem, fill, SZ);
+		if (lazy) diatom_state_save_lazy(&g_core, g_state); else diatom_state_save(&g_core, g_state);
+		put_byte(g_bmp, fill);
+		diatom_state_wait();
+	}
+	return r;
+}
+
+static void test_kept(void)
+{
+	int i;
+
+	snprintf(g_bmp, sizeof g_bmp, "%s/g.auto.bmp", g_dir);
+	snprintf(g_kept, sizeof g_kept, "%s.kept", g_state);
+	snprintf(g_kbmp, sizeof g_kbmp, "%s.kept", g_bmp);
+
+	for (i = 0; i < 2; i++) {                 /* both ways round, plain and lazy exit */
+		int A = i, B = !i;
+		uint8_t a1 = 0x20 | A, a2 = 0x40 | A, b1 = 0x30 | B, b2 = 0x50 | B;
+
+		fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+		CHECK(!session(A, a1, i) && !g_proto[0], "first play: nothing to load, nothing said");
+		CHECK(!session(B, b1, i) && !strncmp(g_proto, "NOTICE\tcode=state_kept\t", 23), "BIOS changed: refused, said");
+		CHECK(exists(g_kept) && get_byte(g_kbmp) == a1 && get_byte(g_bmp) == b1, "the exit save kept the old state and its picture");
+		CHECK(session(B, 0, i) && mem_is(b1) && !g_proto[0] && exists(g_kept), "same BIOS again: the new state, the kept one stays");
+		CHECK(session(A, 0, i) && mem_is(a1) && !g_proto[0], "BIOS changed back: the old state loads, nothing said");
+		CHECK(get_byte(g_bmp) == a1 && get_byte(g_kbmp) == b1, "...and the pictures changed places with the states");
+		CHECK(session(A, a2, i) && session(B, 0, i) && mem_is(b1) && get_byte(g_bmp) == b1, "and the other one after the next change");
+		CHECK(session(B, b2, i) && session(A, 0, i) && mem_is(a2) && get_byte(g_bmp) == a2, "each BIOS goes on from its own state");
+		CHECK(files_in_dir() == 4, "one kept state and its picture, no more (%d files)", files_in_dir());
+	}
+
+	/* a crash between the refusal and the exit: the slot is as it was */
+	fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+	session(0, 0x20, false); session(1, 0, false);
+	CHECK(exists(g_state) && get_byte(g_bmp) == 0x20 && !exists(g_kept), "refused and never saved over: nothing moved");
+	CHECK(session(0, 0, false) && mem_is(0x20), "...and it loads with its BIOS back");
+	/* a refusal is forgotten with its game: an ordinary save is an ordinary save */
+	CHECK(session(0, 0x22, false) && !exists(g_kept), "no kept file without a refusal");
+
+	/* power lost between the move and the write: only the kept one is there */
+	session(1, 0x31, false); unlink(g_state);
+	CHECK(session(0, 0, false) && mem_is(0x22) && exists(g_state) && !exists(g_kept) && get_byte(g_bmp) == 0x22,
+	      "no state, only a kept one that fits: it takes the slot back");
+
+	/* neither fits (other BIOS files again): the newer refused one is the one kept */
+	fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+	session(0, 0x20, false); session(1, 0x21, false);
+	g_name = "PokeDaisy"; g_accept = true;
+	diatom_save_init(&g_core, g_dir, "g.nds"); g_bios = 2; g_proto[0] = 0;
+	CHECK(!diatom_state_load(&g_core, g_state) && g_proto[0], "neither fits: refused, said once");
+	memset(g_mem, 0x12, SZ);
+	CHECK(diatom_state_save(&g_core, g_state) && exists(g_kept), "saved, the refused one kept");
+	CHECK(session(1, 0, false) && mem_is(0x21), "the newer refused state is the kept one");
+
+	/* the save fails (the directory has gone read-only): the slot is as it was, still guarded */
+	if (geteuid() != 0) {
+		fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+		session(0, 0x20, false); session(1, 0, false);
+		{ char t[330]; snprintf(t, sizeof t, "%s.tmp", g_state); mkdir(t, 0755);
+		  memset(g_mem, 0x21, SZ);
+		  CHECK(!diatom_state_save(&g_core, g_state) && exists(g_state) && get_byte(g_bmp) == 0x20 && !exists(g_kept), "a failed save puts the old state back");
+		  rmdir(t); }
+		CHECK(diatom_state_save(&g_core, g_state) && exists(g_kept), "...and the next one keeps it");
+	}
+
+	/* a damaged state is not worth keeping, nor one whose header rules it out */
+	fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+	put_byte(g_state, 1); session(0, 0x20, false);
+	CHECK(!exists(g_kept), "a damaged state is not kept");
+	fresh(); put_state("OtherCore", "1", SZ, 0x20); session(0, 0x20, false);
+	CHECK(!exists(g_kept), "another core's state is not kept");
+	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+}
 
 int main(void)
 {
@@ -240,7 +340,7 @@ int main(void)
 	CHECK(mem_is(0x11), "machine rolled back to the running game (partial write undone)");
 	CHECK(g_unserializes == 2 && g_resets == 0, "one attempt + one rollback, no reset");
 	CHECK(!exists(g_marker_path), "marker removed after a clean failure");
-	CHECK(!strncmp(g_proto, "NOTICE\tcode=state_compat_failed\tpath=", 36), "toast line sent: %s", g_proto);
+	CHECK(!strncmp(g_proto, "NOTICE\tcode=state_kept\tpath=", 28), "toast line sent: %s", g_proto);
 	CHECK(exists(g_state) && g_cheevo_resets == 0, "state file kept; no achievement reset on failure");
 
 	/* 5. size gate: exact for a core not listed as variable-size, a window for one that is. */
@@ -365,6 +465,9 @@ int main(void)
 	/* 8. a state saved by the new core afterwards is an ordinary state. */
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x88);
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x88), "round trip");
+
+	/* 8b. a refused state is kept beside the next save, and comes back. */
+	test_kept();
 
 	/* 9. rollback refused too: the game is reset rather than left broken. */
 	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x99); g_accept = false; g_size = SZ;
