@@ -974,6 +974,7 @@ __attribute__((weak)) bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t 
 	(void)lx; (void)ly; (void)rx; (void)ry;
 	return false;
 }
+__attribute__((weak)) bool diatom_port_finger(void) { return false; }
 __attribute__((weak)) bool diatom_port_has_rumble(void) { return false; }
 __attribute__((weak)) void diatom_port_rumble(uint16_t strength) { (void)strength; }
 
@@ -1022,7 +1023,8 @@ static int16_t cb_input_state(unsigned port, unsigned device,
 	 * DS's bottom screen, TortOS plorpos-3yv.47). */
 	if (port == 0 && device == RETRO_DEVICE_POINTER) {
 		int16_t x = 0, y = 0;
-		bool down = sty_active() ? sty_pointer(&x, &y) : diatom_port_pointer(&x, &y);
+		/* A finger on the glass wins over the cross a stick or the d-pad moves. */
+		bool down = sty_active() && !diatom_port_finger() ? sty_pointer(&x, &y) : diatom_port_pointer(&x, &y);
 
 		if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return down;
 		if (id == RETRO_DEVICE_ID_POINTER_X) return x;

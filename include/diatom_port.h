@@ -263,6 +263,7 @@ bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big);
  * bottom screen, in the whole frame's -0x7fff..0x7fff (top half is screen 1,
  * bottom half screen 2). True while pressed. A port with no panel: false. */
 bool diatom_port_pointer(int16_t *x, int16_t *y);
+bool diatom_port_finger(void);   /* a finger is on the panel; weak: none */
 /* The core reads the finger over its whole picture (PokeDaisy, TortOS plorpos-oe0.41): a port with a panel passes its
  * first finger as the pointer (-1..1 over the game's picture both ways), without its own touch gestures. */
 void diatom_port_touch_core(bool on);

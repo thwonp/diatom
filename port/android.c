@@ -1049,6 +1049,7 @@ bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
 	return true;
 }
 
+bool diatom_port_finger(void) { return g_touch; }
 void diatom_port_touch_core(bool on) { g_touch_core = on; }
 void diatom_android_ds_bottom(bool on) { g_ds_bottom = on; }
 
