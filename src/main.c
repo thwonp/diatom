@@ -953,6 +953,9 @@ static void apply_display(int mode, diatom_filter filter)
 	    && (diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP
 	        || diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM))
 		g_dst = diatom_ds_big_rect(g_caps.surface_w, g_caps.surface_h, g_ds_fill);
+#if defined(PLATFORM_ANDROID)
+	diatom_android_ds_bottom(diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM && ds_stacked());
+#endif
 	/* Stylus Mode follows the bottom screen being the one shown alone. */
 	sty_screen((diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM
 	            || diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP_FOCUS

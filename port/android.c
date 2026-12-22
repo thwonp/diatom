@@ -759,7 +759,7 @@ static char              g_shm_path[512];
 static struct pd_input  *g_page;
 static uint32_t          g_buttons;
 static int16_t           g_ax[4];          /* lx ly rx ry */
-static bool              g_touch, g_touch_core, g_stylus;
+static bool              g_touch, g_touch_core, g_ds_bottom, g_stylus;
 static float             g_tx, g_ty;       /* the finger, surface px */
 
 #define STICK_ON 16384                         /* half travel, as on the other ports */
@@ -887,6 +887,7 @@ bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
 }
 
 void diatom_port_touch_core(bool on) { g_touch_core = on; }
+void diatom_android_ds_bottom(bool on) { g_ds_bottom = on; }
 
 /* The finger over the DS's bottom screen, else the cross; over the whole
  * picture for a core that wants that (PokeDaisy). */
@@ -896,12 +897,12 @@ bool diatom_port_pointer(int16_t *x, int16_t *y)
 	float px = g_touch ? g_tx : g_cx, py = g_touch ? g_ty : g_cy;
 
 	if (!g_split) {
-		if (!g_touch_core || !g_touch || d.w <= 0 || d.h <= 0) return false;
+		if (!(g_touch_core || g_ds_bottom) || !g_touch || d.w <= 0 || d.h <= 0) return false;
 		px = (px - d.x) / d.w;
 		py = (py - d.y) / d.h;
 		if (px < 0 || px > 1 || py < 0 || py > 1) return false;
 		*x = (int16_t)((px * 2 - 1) * 0x7fff);
-		*y = (int16_t)((py * 2 - 1) * 0x7fff);
+		*y = (int16_t)((g_ds_bottom ? py : py * 2 - 1) * 0x7fff);
 		return true;
 	}
 	if (px < 0 || b.w <= 0 || b.h <= 0) return false;

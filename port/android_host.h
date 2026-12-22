@@ -14,5 +14,7 @@ void diatom_android_wake_fd(int fd);
 bool diatom_android_take_background(void);
 /* True once when the surface's size changed; the caps hold the new one. */
 bool diatom_android_take_resize(void);
+/* The picture is the DS's bottom screen alone: a finger on it is the stylus. */
+void diatom_android_ds_bottom(bool on);
 
 #endif
