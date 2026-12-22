@@ -6,11 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(PLATFORM_ANDROID)
+#include "android_sdl.h"
+#else
 #include <SDL.h>
 /* SDL's own copy of the GLES2 headers: the GKD sysroot has SDL's, not the
  * system's GLES2/, and functions come from SDL_GL_GetProcAddress anyway. */
 #define SDL_USE_BUILTIN_OPENGL_DEFINITIONS 1
 #include <SDL_opengles2.h>
+#endif
 
 #include "gkd_gl.h"
 

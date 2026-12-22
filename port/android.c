@@ -1,0 +1,980 @@
+/* SPDX-License-Identifier: MIT */
+/* Android port (plorpDroid): diatom as a library inside an app's :game process.
+ *
+ *   - The app owns the window. Its Surface arrives over Binder on some other
+ *     thread and can go at any moment (a menu, the screen off, another app), so
+ *     the GL context lives on a pbuffer of its own and the window is only
+ *     borrowed: made current at a present, let go at every present_stop. A
+ *     surface that is not current here can be dropped from any thread at once;
+ *     one that is, by the frame loop within a frame (surface_clear waits).
+ *   - Drawing is gkd_gl.c's, as on the GKD: shader chains, DS splits, the
+ *     overlay, HW-render cores.
+ *   - SurfaceFlinger latches a buffer per refresh. For a core whose rate is
+ *     near a whole fraction of the panel's (60 on 60 Hz, 60 on 120 Hz) the loop
+ *     is locked to the panel's clock, read from AChoreographer; any other core
+ *     keeps its own clock.
+ *   - The pad is a page of shared memory the app's main process writes
+ *     (pd_shm.h). Sound is port/android_audio.c.
+ *
+ * main.c is compiled with main renamed to diatom_main; pd_diatom_start (at the
+ * end) runs it on a thread. */
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <android/choreographer.h>
+#include <android/log.h>
+#include <android/looper.h>
+#include <android/native_window.h>
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "android_audio.h"
+#include "android_host.h"
+#include "diatom_port.h"
+#include "gkd_gl.h"
+#include "pd_diatom.h"
+#include "pd_shm.h"
+
+int diatom_main(int argc, char **argv);
+
+/* ---------- log and clock ------------------------------------------------- */
+
+static void logf_(diatom_log_level lvl, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void logf_(diatom_log_level lvl, const char *fmt, ...)
+{
+	char m[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(m, sizeof m, fmt, ap);
+	va_end(ap);
+	diatom_port_log(lvl, m);
+}
+
+void diatom_port_log(diatom_log_level lvl, const char *msg)
+{
+	static const char *const tag[] = { "debug", "info", "warn", "error" };
+
+	fprintf(stderr, "[%s] %s\n", tag[lvl], msg);
+	if (lvl >= DIATOM_LOG_WARN)
+		__android_log_write(lvl == DIATOM_LOG_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_ERROR, "diatom", msg);
+}
+
+static uint64_t now_ns(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);   /* AChoreographer's clock too */
+	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+uint64_t diatom_port_now_us(void) { return now_ns() / 1000; }
+
+/* ---------- the panel's clock --------------------------------------------- */
+
+/* A thread whose looper receives AChoreographer's callbacks while a game
+ * presents. Each carries the time of the refresh it belongs to; from those come
+ * the period and the phase, and the frame loop sleeps to the clock they make
+ * rather than waiting to be woken by them. */
+static pthread_mutex_t g_vs_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_vs_cv = PTHREAD_COND_INITIALIZER;
+static bool   g_vs_run, g_vs_up;
+static double g_vs_period;       /* ns; 0 until measured */
+static double g_vs_ref;          /* a refresh */
+static int64_t g_vs_last;
+static int    g_vs_n, g_vs_odd;
+
+static void vs_tick(int64_t t)
+{
+	pthread_mutex_lock(&g_vs_mx);
+	if (g_vs_last && t > g_vs_last) {
+		double dt = (double)(t - g_vs_last);
+
+		if (g_vs_period <= 0) {
+			if (dt > 3e6 && dt < 50e6) { g_vs_period = dt; g_vs_n = 0; }
+		} else {
+			double n = round(dt / g_vs_period);
+
+			if (n >= 1 && n <= 8 && fabs(dt - n * g_vs_period) < g_vs_period * 0.08) {
+				double w = g_vs_n < 100 ? 1.0 / (g_vs_n + 2) : 0.01;
+
+				g_vs_period += (dt / n - g_vs_period) * w;
+				g_vs_n++;
+				g_vs_odd = 0;
+			} else if (++g_vs_odd > 6) {   /* another refresh rate */
+				g_vs_period = 0;
+				g_vs_odd = 0;
+			}
+		}
+	}
+	g_vs_last = t;
+	g_vs_ref = (double)t;
+	pthread_mutex_unlock(&g_vs_mx);
+}
+
+static void vs_frame(int64_t t, void *user)
+{
+	bool run;
+
+	vs_tick(t);
+	pthread_mutex_lock(&g_vs_mx);
+	run = g_vs_run;
+	pthread_mutex_unlock(&g_vs_mx);
+	if (run) AChoreographer_postFrameCallback64(AChoreographer_getInstance(), vs_frame, user);
+	else     *(bool *)user = false;
+}
+
+static void *vs_main(void *arg)
+{
+	(void)arg;
+	pthread_setname_np(pthread_self(), "diatom-vsync");
+	setpriority(PRIO_PROCESS, (id_t)gettid(), -8);
+	ALooper_prepare(0);
+	for (;;) {
+		bool posted = true;
+
+		pthread_mutex_lock(&g_vs_mx);
+		while (!g_vs_run) pthread_cond_wait(&g_vs_cv, &g_vs_mx);
+		g_vs_last = 0;
+		pthread_mutex_unlock(&g_vs_mx);
+		AChoreographer_postFrameCallback64(AChoreographer_getInstance(), vs_frame, &posted);
+		while (posted) ALooper_pollOnce(-1, NULL, NULL, NULL);
+	}
+	return NULL;
+}
+
+static void vs_run(bool on)
+{
+	if (g_vs_run == on) return;
+	pthread_mutex_lock(&g_vs_mx);
+	if (on && !g_vs_up) {
+		pthread_t t;
+
+		g_vs_up = pthread_create(&t, NULL, vs_main, NULL) == 0;
+		if (g_vs_up) pthread_detach(t);
+	}
+	g_vs_run = on;
+	pthread_cond_signal(&g_vs_cv);
+	pthread_mutex_unlock(&g_vs_mx);
+}
+
+/* ---------- EGL and the borrowed window ----------------------------------- */
+
+static EGLDisplay  g_dpy = EGL_NO_DISPLAY;
+static EGLConfig   g_cfg;
+static EGLContext  g_ctx = EGL_NO_CONTEXT;
+static EGLSurface  g_pb  = EGL_NO_SURFACE;
+static int         g_offscreen;            /* DIATOM_OFFSCREEN: the pbuffer is the screen (tests) */
+
+/* Guarded by g_win_mx. g_bound: g_es is current on diatom's thread. */
+static pthread_mutex_t g_win_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_win_cv = PTHREAD_COND_INITIALIZER;
+static ANativeWindow  *g_next;             /* arrived, not yet drawn to */
+static ANativeWindow  *g_win;              /* g_es's */
+static EGLSurface      g_es = EGL_NO_SURFACE;
+static bool            g_bound, g_drop;
+static int             g_new_w, g_new_h;   /* the size last announced */
+
+static int                g_sw = 1280, g_sh = 720;
+static diatom_port_caps  *g_caps;
+static bool               g_resized;
+static double             g_fps;           /* the game's, 0 between games */
+
+static int32_t (*p_setFrameRate)(ANativeWindow *, float, int8_t);   /* API 30 */
+
+/* Under g_win_mx, with g_es not current anywhere. */
+static void win_free(void)
+{
+	if (g_es != EGL_NO_SURFACE) eglDestroySurface(g_dpy, g_es);
+	if (g_win) ANativeWindow_release(g_win);
+	g_es = EGL_NO_SURFACE;
+	g_win = NULL;
+	g_drop = false;
+	pthread_cond_broadcast(&g_win_cv);
+}
+
+/* Diatom's thread, under g_win_mx. */
+static void win_unbind(void)
+{
+	if (!g_bound) return;
+	eglMakeCurrent(g_dpy, g_pb, g_pb, g_ctx);
+	g_bound = false;
+	pthread_cond_broadcast(&g_win_cv);
+}
+
+static void win_rate(void)
+{
+	/* 0 = compatibility default: the system may pick a multiple. */
+	if (p_setFrameRate && g_win) p_setFrameRate(g_win, (float)g_fps, 0);
+}
+
+/* The window current, if there is one; diatom's thread. */
+static bool win_bind(void)
+{
+	bool fresh = false, ok;
+
+	if (g_offscreen) return true;
+	pthread_mutex_lock(&g_win_mx);
+	if (g_drop || g_next) { win_unbind(); win_free(); }
+	if (g_next) {
+		g_win = g_next;
+		g_next = NULL;
+		g_es = eglCreateWindowSurface(g_dpy, g_cfg, g_win, NULL);
+		if (g_es == EGL_NO_SURFACE) {
+			logf_(DIATOM_LOG_WARN, "display: no EGL surface: 0x%x", eglGetError());
+			win_free();
+		}
+		fresh = true;
+	}
+	if (g_es != EGL_NO_SURFACE && !g_bound) {
+		if (eglMakeCurrent(g_dpy, g_es, g_es, g_ctx)) {
+			g_bound = true;
+			/* The newest frame wins; the pacing is ours (vsync_wait). */
+			eglSwapInterval(g_dpy, 0);
+		} else {
+			logf_(DIATOM_LOG_WARN, "display: window not current: 0x%x", eglGetError());
+			win_free();
+			eglMakeCurrent(g_dpy, g_pb, g_pb, g_ctx);
+		}
+	}
+	ok = g_bound;
+	if (ok && fresh) win_rate();
+	pthread_mutex_unlock(&g_win_mx);
+	if (ok && fresh) {
+		EGLint w = 0, h = 0;
+
+		eglQuerySurface(g_dpy, g_es, EGL_WIDTH, &w);
+		eglQuerySurface(g_dpy, g_es, EGL_HEIGHT, &h);
+		if (w > 1 && h > 1 && (w != g_sw || h != g_sh)) { g_sw = w; g_sh = h; g_resized = true; }
+		logf_(DIATOM_LOG_INFO, "display: window %dx%d", w, h);
+	}
+	return ok;
+}
+
+static void glass_new_surface(void);
+static void glass_before_swap(void);
+static void glass_after_swap(void);
+
+/* What was drawn, on glass. A window that died under us is dropped here; the
+ * app sends another. */
+static void swap(void)
+{
+	if (g_offscreen || !g_bound) return;
+	glass_before_swap();
+	if (eglSwapBuffers(g_dpy, g_es)) { glass_after_swap(); return; }
+	logf_(DIATOM_LOG_WARN, "display: swap failed: 0x%x", eglGetError());
+	pthread_mutex_lock(&g_win_mx);
+	win_unbind();
+	win_free();
+	pthread_mutex_unlock(&g_win_mx);
+}
+
+static bool config_pick(void)
+{
+	static const EGLint want[] = {
+		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+		EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+		EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+		EGL_NONE
+	};
+	EGLConfig c[128];
+	EGLint n = 0, i;
+
+	if (!eglChooseConfig(g_dpy, want, c, 128, &n) || n < 1) return false;
+	g_cfg = c[0];
+	/* No alpha: a surface with one can composite see-through. No depth: the
+	 * cores bring their own. */
+	for (i = 0; i < n; i++) {
+		EGLint a = 0, d = 0, r = 0, s = 0;
+
+		eglGetConfigAttrib(g_dpy, c[i], EGL_ALPHA_SIZE, &a);
+		eglGetConfigAttrib(g_dpy, c[i], EGL_DEPTH_SIZE, &d);
+		eglGetConfigAttrib(g_dpy, c[i], EGL_RED_SIZE, &r);
+		eglGetConfigAttrib(g_dpy, c[i], EGL_SAMPLES, &s);
+		if (a == 0 && d == 0 && r == 8 && s == 0) { g_cfg = c[i]; break; }
+	}
+	return true;
+}
+
+static bool egl_up(void)
+{
+	const char *off = getenv("DIATOM_OFFSCREEN");
+	EGLint pb[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+	int minor;
+
+	if (off && sscanf(off, "%dx%d", &g_sw, &g_sh) == 2) {
+		g_offscreen = 1;
+		pb[1] = g_sw;
+		pb[3] = g_sh;
+	}
+	g_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+	if (g_dpy == EGL_NO_DISPLAY || !eglInitialize(g_dpy, NULL, NULL) ||
+	    !eglBindAPI(EGL_OPENGL_ES_API) || !config_pick()) return false;
+	for (minor = 2; minor >= 0 && g_ctx == EGL_NO_CONTEXT; minor--) {
+		const EGLint a[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, minor, EGL_NONE };
+
+		g_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, a);
+	}
+	if (g_ctx == EGL_NO_CONTEXT) return false;
+	g_pb = eglCreatePbufferSurface(g_dpy, g_cfg, pb);
+	if (g_pb == EGL_NO_SURFACE || !eglMakeCurrent(g_dpy, g_pb, g_pb, g_ctx)) return false;
+	return gkdgl_init();
+}
+
+bool diatom_port_init(diatom_port_caps *out)
+{
+	if (!egl_up()) {
+		logf_(DIATOM_LOG_ERROR, "display: no GLES 3 context: 0x%x", eglGetError());
+		return false;
+	}
+	p_setFrameRate = (int32_t (*)(ANativeWindow *, float, int8_t))dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
+	pthread_mutex_lock(&g_win_mx);
+	if (!g_offscreen && g_new_w > 0) { g_sw = g_new_w; g_sh = g_new_h; }
+	pthread_mutex_unlock(&g_win_mx);
+	logf_(DIATOM_LOG_INFO, "display: %s, %s, surface %dx%d", (const char *)glGetString(GL_RENDERER),
+	      (const char *)glGetString(GL_VERSION), g_sw, g_sh);
+	android_audio_init();
+
+	g_caps = out;
+	out->surface_w           = g_sw;
+	out->surface_h           = g_sh;
+	out->audio_rate          = ANDROID_AUDIO_RATE;
+	out->audio_buffer_frames = ANDROID_AUDIO_CAPACITY;
+	out->present_blocks      = false;
+	out->mic                 = true;
+	out->split               = true;
+	return true;
+}
+
+void diatom_port_shutdown(void)
+{
+	android_audio_pause();
+	vs_run(false);
+	pthread_mutex_lock(&g_win_mx);
+	win_unbind();
+	win_free();
+	pthread_mutex_unlock(&g_win_mx);
+	gkdgl_shutdown();
+	eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	eglDestroyContext(g_dpy, g_ctx);
+	eglDestroySurface(g_dpy, g_pb);
+	g_ctx = EGL_NO_CONTEXT;
+	g_pb = EGL_NO_SURFACE;
+}
+
+/* ---------- presenting ---------------------------------------------------- */
+
+static diatom_rect g_last_dst;
+static bool        g_last_linear;
+static bool        g_split;
+static diatom_rect g_split_top, g_split_bot;
+static int         g_ov_w, g_ov_h;
+static uint64_t    g_ov_until;
+static void        draw_cursor(void);
+
+bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linear, char *err, size_t cap)
+{
+	return gkdgl_set_chain(p, n, final_linear, err, cap);
+}
+
+void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms)
+{
+	gkdgl_overlay_set(NULL, 0, 0);
+	g_ov_until = 0;
+	if (!bgra || ms == 0 || w <= 0 || h <= 0) return;
+	if (w > g_sw || h > g_sh) {
+		diatom_port_log(DIATOM_LOG_WARN, "overlay larger than the window; ignored");
+		return;
+	}
+	gkdgl_overlay_set(bgra, w, h);
+	g_ov_w = w;
+	g_ov_h = h;
+	g_ov_until = diatom_port_now_us() + (uint64_t)ms * 1000ull;
+}
+
+bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big)
+{
+	(void)big; (void)small; (void)top_big;
+	return false;
+}
+
+void diatom_port_split(bool on, diatom_rect top, diatom_rect bot)
+{
+	g_split = on;
+	g_split_top = top;
+	g_split_bot = bot;
+}
+
+static void draw_frame(void)
+{
+	if (g_split) gkdgl_draw_split(g_sw, g_sh, g_split_top, g_split_bot, g_last_linear);
+	else         gkdgl_draw(g_sw, g_sh, g_last_dst, g_last_linear);
+}
+
+void diatom_port_present(const void *src, int w, int h, size_t pitch,
+                         diatom_pixfmt fmt, diatom_rect dst, diatom_filter filter)
+{
+	if (!g_vs_run) vs_run(true);
+	/* Uploaded with no window too: a repeat after it is back shows this. */
+	if (src && src != DIATOM_HW_FRAME && w > 0 && h > 0) gkdgl_upload(src, w, h, pitch, fmt);
+	g_last_dst = dst;
+	g_last_linear = filter == DIATOM_FILTER_SHARP;
+	if (!win_bind()) return;
+	draw_frame();
+	draw_cursor();
+	if (g_ov_until && diatom_port_now_us() < g_ov_until)
+		gkdgl_overlay_draw(g_sw, g_sh, (diatom_rect){ (g_sw - g_ov_w) / 2, g_sh - g_ov_h - g_sh / 24, g_ov_w, g_ov_h });
+	swap();
+}
+
+/* The window is let go at every pause and exit: from here the app may take it
+ * without asking. KEEP leaves the last frame on it, for the launcher's menu to
+ * cover; BLANK leaves black, so the next game does not begin on this one's. */
+void diatom_port_present_stop(diatom_park park)
+{
+	android_audio_pause();
+	vs_run(false);
+	if (park == DIATOM_PARK_BLANK && win_bind() && !g_offscreen) {
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDisable(GL_SCISSOR_TEST);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glClearColor(0, 0, 0, 1);
+		glClear(GL_COLOR_BUFFER_BIT);
+		swap();
+	}
+	pthread_mutex_lock(&g_win_mx);
+	win_unbind();
+	pthread_mutex_unlock(&g_win_mx);
+}
+
+bool diatom_port_grab(uint8_t **rgb, int *w_out, int *h_out)
+{
+	size_t i, n = (size_t)g_sw * (size_t)g_sh;
+	uint8_t *px;
+
+	if (!win_bind() || !(px = malloc(n * 4))) return false;
+	draw_frame();                     /* a swap leaves the back buffer undefined */
+	if (!gkdgl_read(g_sw, g_sh, px)) { free(px); return false; }
+	for (i = 0; i < n; i++) {
+		px[i * 3 + 0] = px[i * 4 + 0];
+		px[i * 3 + 1] = px[i * 4 + 1];
+		px[i * 3 + 2] = px[i * 4 + 2];
+	}
+	*rgb = px; *w_out = g_sw; *h_out = g_sh;
+	return true;
+}
+
+/* ---- HW render: an FBO in the context above, which no window change touches */
+static unsigned g_hw_fbo;
+static bool     g_hw_on;
+
+bool      diatom_port_hw_supported(void) { return g_ctx != EGL_NO_CONTEXT; }
+void     *diatom_port_hw_proc(const char *name) { return (void *)eglGetProcAddress(name); }
+uintptr_t diatom_port_hw_fbo(void) { return g_hw_fbo; }
+
+void diatom_port_hw_down(void)
+{
+	if (!g_hw_on) return;
+	gkdgl_hw_down();
+	g_hw_fbo = 0;
+	g_hw_on = false;
+}
+
+bool diatom_port_hw_up(int w, int h, bool depth, bool stencil)
+{
+	if (g_hw_on) diatom_port_hw_down();
+	g_hw_on = gkdgl_hw_up(w, h, depth, stencil, &g_hw_fbo);
+	logf_(g_hw_on ? DIATOM_LOG_INFO : DIATOM_LOG_WARN, "hw: GLES FBO %dx%d%s%s, %s", w, h,
+	      depth ? " depth" : "", stencil ? " stencil" : "", g_hw_on ? "complete" : "INCOMPLETE");
+	return g_hw_on;
+}
+
+void diatom_port_hw_frame(int w, int h, bool bottom_left)
+{
+	if (g_hw_on) gkdgl_from_fbo(g_hw_fbo, w, h, bottom_left);
+}
+
+bool diatom_port_hw_read(uint8_t *rgba, int w, int h) { return g_hw_on && gkdgl_read_frame(w, h, rgba); }
+
+/* ---------- pacing -------------------------------------------------------- */
+
+/* The loop keeps the panel's clock when the core's rate is within this of a
+ * whole fraction of it: every frame is then up for the same number of
+ * refreshes. The resampler makes up the difference and can reach 1.5 %. */
+#define LOCK_REACH 0.012
+
+static int      g_lock_k;                  /* refreshes per frame while locked, else 0 */
+static double   g_due;                     /* ns: the refresh the last wait ended on */
+static unsigned g_lk_frames, g_lk_miss, g_lk_off, g_lk_backoff = 600;
+static unsigned g_n_locked, g_n_slip, g_n_free;
+
+static void vs_get(double *period, double *ref)
+{
+	pthread_mutex_lock(&g_vs_mx);
+	*period = g_vs_n >= 8 ? g_vs_period : 0;
+	*ref = g_vs_ref;
+	pthread_mutex_unlock(&g_vs_mx);
+}
+
+bool diatom_port_vsync_lock(bool want)
+{
+	static int off = -1;
+	double p, ref, k;
+
+	if (off < 0) { const char *e = getenv("DIATOM_VSYNC"); off = e && *e == '0'; }
+	if (g_lk_off) { g_lk_off--; want = false; }
+	g_lock_k = 0;
+	if (want && !off && g_bound && g_fps > 0) {
+		vs_get(&p, &ref);
+		if (p > 0) {
+			k = round(1e9 / p / g_fps);
+			if (k >= 1 && fabs(1e9 / p / (k * g_fps) - 1) <= LOCK_REACH) g_lock_k = (int)k;
+		}
+	}
+	if (!g_lock_k) { g_due = 0; g_lk_frames = g_lk_miss = 0; g_n_free++; }
+	return g_lock_k > 0;
+}
+
+double diatom_port_panel_hz(void)
+{
+	double p, ref;
+
+	if (!g_lock_k) return 0;
+	vs_get(&p, &ref);
+	return p > 0 ? 1e9 / p / g_lock_k : 0;
+}
+
+/* Sleep to the refresh this frame is due on, k after the last one's. Late, the
+ * clock starts again at the refresh just gone, which main.c sees and repays with
+ * a second core run. A lock that slips more than 1 frame in 12 is worse than no
+ * lock: it stands down for 10 s, then twice that. */
+void diatom_port_vsync_wait(void)
+{
+	double p, ref, now, due;
+
+	if (!g_lock_k) return;
+	vs_get(&p, &ref);
+	if (p <= 0) return;
+	now = (double)now_ns();
+	due = g_due + g_lock_k * p;
+	due = ref + round((due - ref) / p) * p;     /* onto the panel's grid */
+	if (g_due == 0 || due > now + (g_lock_k + 1) * p) due = ref + ceil((now - ref) / p) * p;
+	if (due <= now) {
+		g_n_slip++;
+		g_lk_miss++;
+		due = ref + floor((now - ref) / p) * p;
+	} else {
+		struct timespec t = { (time_t)(due / 1e9), (long)fmod(due, 1e9) };
+
+		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL) == EINTR) { }
+	}
+	g_due = due;
+	g_n_locked++;
+	if (++g_lk_frames >= 120) {
+		if (g_lk_miss > 10) {
+			g_lk_off = g_lk_backoff;
+			if (g_lk_backoff < 18000) g_lk_backoff *= 2;
+		} else g_lk_backoff = 600;
+		g_lk_frames = g_lk_miss = 0;
+	}
+}
+
+/* ---- what the panel showed: only with a file `diatom.glass` in TMPDIR at a
+ * game's start, because asking costs a little every frame. */
+static EGLBoolean (*p_nextFrameId)(EGLDisplay, EGLSurface, EGLuint64KHR *);
+static EGLBoolean (*p_timestamps)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *);
+#define GLASS_Q 32
+static struct { EGLuint64KHR id; uint64_t polled, swapped; } g_gq[GLASS_Q];
+static unsigned g_gq_w, g_gq_r;
+static bool     g_glass;
+static uint64_t g_polled_ns;
+static int64_t  g_g_last;
+static unsigned g_g_shown, g_g_lost, g_g_up[6];
+static double   g_g_poll_ms, g_g_swap_ms;
+
+static void glass_begin(void)
+{
+	char path[512];
+
+	snprintf(path, sizeof path, "%s/diatom.glass", getenv("TMPDIR") ? getenv("TMPDIR") : "/data/local/tmp");
+	p_nextFrameId = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLuint64KHR *))eglGetProcAddress("eglGetNextFrameIdANDROID");
+	p_timestamps  = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *))
+	                eglGetProcAddress("eglGetFrameTimestampsANDROID");
+	g_glass = access(path, F_OK) == 0 && p_nextFrameId && p_timestamps;
+	g_gq_w = g_gq_r = 0;
+	g_g_last = 0;
+	g_g_shown = g_g_lost = 0;
+	g_g_poll_ms = g_g_swap_ms = 0;
+	memset(g_g_up, 0, sizeof g_g_up);
+}
+
+static void glass_new_surface(void)
+{
+	if (g_glass) eglSurfaceAttrib(g_dpy, g_es, EGL_TIMESTAMPS_ANDROID, EGL_TRUE);
+	g_gq_w = g_gq_r = 0;
+	g_g_last = 0;
+}
+
+static void glass_before_swap(void)
+{
+	static EGLSurface on;
+
+	if (!g_glass) return;
+	if (on != g_es || g_gq_w == 0) { on = g_es; glass_new_surface(); }
+	if (!p_nextFrameId(g_dpy, g_es, &g_gq[g_gq_w % GLASS_Q].id)) return;
+	g_gq[g_gq_w % GLASS_Q].polled = g_polled_ns;
+	g_gq[g_gq_w % GLASS_Q].swapped = now_ns();
+	g_gq_w++;
+}
+
+static void glass_after_swap(void)
+{
+	static const EGLint name[] = { EGL_DISPLAY_PRESENT_TIME_ANDROID };
+	double p, ref;
+
+	if (!g_glass) return;
+	vs_get(&p, &ref);
+	while (g_gq_w - g_gq_r > 6) {
+		EGLnsecsANDROID t = 0;
+		unsigned i = g_gq_r % GLASS_Q;
+		EGLBoolean ok = p_timestamps(g_dpy, g_es, g_gq[i].id, 1, name, &t);
+
+		if (ok && t == EGL_TIMESTAMP_PENDING_ANDROID && g_gq_w - g_gq_r < GLASS_Q - 2) break;
+		g_gq_r++;
+		if (!ok || t <= 0) { g_g_lost++; continue; }
+		g_g_shown++;
+		g_g_poll_ms += (double)((uint64_t)t - g_gq[i].polled) / 1e6;
+		g_g_swap_ms += (double)((uint64_t)t - g_gq[i].swapped) / 1e6;
+		if (g_g_last && p > 0) {
+			int n = (int)round((double)(t - g_g_last) / p);
+
+			g_g_up[n < 0 ? 0 : n > 5 ? 5 : n]++;
+		}
+		g_g_last = t;
+	}
+}
+
+/* Once as a game starts, and with 0 as it ends. */
+void diatom_port_content_fps(double fps)
+{
+	if (fps > 0) {
+		g_n_locked = g_n_slip = g_n_free = 0;
+		g_lk_off = g_lk_frames = g_lk_miss = 0;
+		g_lk_backoff = 600;
+		glass_begin();
+		android_audio_game_begin();
+	} else if (g_fps > 0) {
+		double p, ref;
+
+		vs_get(&p, &ref);
+		printf("diatom: panel %.3f Hz: %u frame(s) locked, %u slipped, %u free\n",
+		       p > 0 ? 1e9 / p : 0.0, g_n_locked, g_n_slip, g_n_free);
+		if (g_glass && g_g_shown)
+			printf("diatom: glass: %u shown, %u never shown, up for 0/1/2/3/4/5+ refreshes %u/%u/%u/%u/%u/%u, "
+			       "poll to glass %.1f ms, swap to glass %.1f ms\n", g_g_shown, g_g_lost,
+			       g_g_up[0], g_g_up[1], g_g_up[2], g_g_up[3], g_g_up[4], g_g_up[5],
+			       g_g_poll_ms / g_g_shown, g_g_swap_ms / g_g_shown);
+		android_audio_game_end();
+	}
+	g_fps = fps > 0 ? fps : 0;
+	pthread_mutex_lock(&g_win_mx);
+	win_rate();
+	pthread_mutex_unlock(&g_win_mx);
+}
+
+/* ---------- input --------------------------------------------------------- */
+
+static char              g_shm_path[512];
+static struct pd_input  *g_page;
+static uint32_t          g_buttons;
+static int16_t           g_ax[4];          /* lx ly rx ry */
+static bool              g_touch, g_touch_core, g_stylus;
+static float             g_tx, g_ty;       /* the finger, surface px */
+
+#define STICK_ON 16384                         /* half travel, as on the other ports */
+
+/* Start held, then Select: Menu, for a pad without a key for it. Both are
+ * hidden from the game until both are up. */
+static uint32_t menu_chord(uint32_t b)
+{
+	const uint32_t st = DIATOM_BIT(DIATOM_BTN_START), se = DIATOM_BIT(DIATOM_BTN_SELECT);
+	static uint32_t was;
+	static bool chord;
+
+	if ((was & st) && !(was & se) && (b & st) && (b & se)) chord = true;
+	if (!(b & (st | se))) chord = false;
+	was = b;
+	if (!chord) return b;
+	return (b & ~(st | se)) | (b & se ? DIATOM_BIT(DIATOM_BTN_MENU) : 0);
+}
+
+/* The stylus without a finger, as on the GKD (port/gkd.c, TortOS plorpos-46o.4):
+ * in a DS layout the left stick moves a cross over the bottom screen and the
+ * stylus hotkey presses it. */
+#define CURSOR_DEAD    2900
+#define CURSOR_CROSS_S 0.8f
+#define CURSOR_HIDE_S  2.0f
+static float    g_cx = -1, g_cy, g_cur_idle = CURSOR_HIDE_S;
+static uint64_t g_cur_us;
+
+void diatom_port_stylus(bool down) { g_stylus = down; }
+
+static float stick_speed(int v)
+{
+	float n = (float)(abs(v) - CURSOR_DEAD) / (32767 - CURSOR_DEAD);
+
+	if (n <= 0) return 0;
+	if (n > 1) n = 1;
+	return v < 0 ? -n * n : n * n;
+}
+
+static void cursor_tick(void)
+{
+	const diatom_rect b = g_split_bot;
+	uint64_t now = diatom_port_now_us();
+	float dt = g_cur_us ? (now - g_cur_us) / 1e6f : 0, v;
+
+	g_cur_us = now;
+	if (!g_split || b.w <= 0 || b.h <= 0) { g_cx = -1; return; }
+	if (g_cx < b.x || g_cx > b.x + b.w - 1 || g_cy < b.y || g_cy > b.y + b.h - 1) {
+		g_cx = b.x + b.w / 2.0f;
+		g_cy = b.y + b.h / 2.0f;
+	}
+	if (dt > 0.05f) dt = 0.05f;
+	g_cur_idle = stick_speed(g_ax[0]) || stick_speed(g_ax[1]) || g_stylus ? 0 : g_cur_idle + dt;
+	if (g_touch) g_cur_idle = CURSOR_HIDE_S;
+	v = b.w / CURSOR_CROSS_S;
+	g_cx = fminf(fmaxf(g_cx + stick_speed(g_ax[0]) * v * dt, b.x), b.x + b.w - 1);
+	g_cy = fminf(fmaxf(g_cy + stick_speed(g_ax[1]) * v * dt, b.y), b.y + b.h - 1);
+}
+
+static void draw_cursor(void)
+{
+	int arm = g_split_bot.w / 36, th = arm / 4 + 1, cx = (int)g_cx, cy = (int)g_cy, e = 2;
+	uint8_t c = g_stylus ? 0 : 255;
+
+	if (!g_split || g_cx < 0 || arm < 4 || g_cur_idle >= CURSOR_HIDE_S) return;
+	gkdgl_fill(g_sw, g_sh, (diatom_rect){ cx - arm - e, cy - th / 2 - e, 2 * arm + 2 * e, th + 2 * e }, 0, 0, 0, 200);
+	gkdgl_fill(g_sw, g_sh, (diatom_rect){ cx - th / 2 - e, cy - arm - e, th + 2 * e, 2 * arm + 2 * e }, 0, 0, 0, 200);
+	gkdgl_fill(g_sw, g_sh, (diatom_rect){ cx - arm, cy - th / 2, 2 * arm, th }, 255, 255, c, 255);
+	gkdgl_fill(g_sw, g_sh, (diatom_rect){ cx - th / 2, cy - arm, th, 2 * arm }, 255, 255, c, 255);
+}
+
+void diatom_port_input_poll(void)
+{
+	uint32_t b = 0, p = 0;
+
+	g_polled_ns = now_ns();
+	if (!g_page && g_shm_path[0]) g_page = pd_input_open(g_shm_path, false);
+	memset(g_ax, 0, sizeof g_ax);
+	if (g_page && g_page->magic == PD_INPUT_MAGIC && atomic_load(&g_page->focus)) {
+		b = atomic_load(&g_page->buttons);
+		g_ax[0] = atomic_load(&g_page->lx);
+		g_ax[1] = atomic_load(&g_page->ly);
+		g_ax[2] = atomic_load(&g_page->rx);
+		g_ax[3] = atomic_load(&g_page->ry);
+		p = atomic_load(&g_page->pointer);
+	}
+	g_touch = p >> 31;
+	if (g_touch) {
+		g_tx = (float)(p >> 16 & 0x7fff) / 0x7fff * g_sw;
+		g_ty = (float)(p & 0x7fff) / 0x7fff * g_sh;
+	}
+	cursor_tick();
+
+	b = menu_chord(b);
+	if (!g_split) {                   /* a DS's left stick is the cursor's */
+		if (g_ax[1] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SUP);
+		if (g_ax[1] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SDOWN);
+		if (g_ax[0] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SLEFT);
+		if (g_ax[0] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SRIGHT);
+	}
+	if (g_ax[3] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSUP);
+	if (g_ax[3] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSDOWN);
+	if (g_ax[2] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSLEFT);
+	if (g_ax[2] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSRIGHT);
+	g_buttons = b;
+}
+
+uint32_t diatom_port_input_state(void)   { return g_buttons; }
+bool     diatom_port_take_switcher(void) { return false; }   /* main.c times the hold */
+
+bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
+{
+	*lx = g_ax[0]; *ly = g_ax[1]; *rx = g_ax[2]; *ry = g_ax[3];
+	return true;
+}
+
+void diatom_port_touch_core(bool on) { g_touch_core = on; }
+
+/* The finger over the DS's bottom screen, else the cross; over the whole
+ * picture for a core that wants that (PokeDaisy). */
+bool diatom_port_pointer(int16_t *x, int16_t *y)
+{
+	const diatom_rect b = g_split_bot, t = g_split_top, d = g_last_dst;
+	float px = g_touch ? g_tx : g_cx, py = g_touch ? g_ty : g_cy;
+
+	if (!g_split) {
+		if (!g_touch_core || !g_touch || d.w <= 0 || d.h <= 0) return false;
+		px = (px - d.x) / d.w;
+		py = (py - d.y) / d.h;
+		if (px < 0 || px > 1 || py < 0 || py > 1) return false;
+		*x = (int16_t)((px * 2 - 1) * 0x7fff);
+		*y = (int16_t)((py * 2 - 1) * 0x7fff);
+		return true;
+	}
+	if (px < 0 || b.w <= 0 || b.h <= 0) return false;
+	/* The small screen drawn over the big one's corner is not the big one. */
+	if (g_touch && t.w < b.w && px >= t.x && px < t.x + t.w && py >= t.y && py < t.y + t.h) return false;
+	px = (px - b.x) / b.w;
+	py = (py - b.y) / b.h;
+	if (px < 0 || px > 1 || py < 0 || py > 1) return false;
+	*x = (int16_t)((px * 2 - 1) * 0x7fff);
+	*y = (int16_t)(py * 0x7fff);
+	return g_touch || g_stylus;
+}
+
+/* ---------- the app's side (pd_diatom.h) ---------------------------------- */
+
+static pd_diatom_config  g_conf;
+static _Atomic bool      g_started, g_background;
+static _Atomic int       g_wake = -1;
+
+bool diatom_port_has_rumble(void) { return g_conf.cb.rumble != NULL; }
+
+void diatom_port_rumble(uint16_t strength)
+{
+	static uint16_t was;
+
+	if (!g_conf.cb.rumble || strength == was) return;
+	was = strength;
+	g_conf.cb.rumble(g_conf.cb.user, strength);
+}
+
+/* Asked at every turn of the frame loop: the place to give up a window the
+ * app wants back even when nothing is presented. */
+bool diatom_port_should_quit(void)
+{
+	if (g_drop) {
+		pthread_mutex_lock(&g_win_mx);
+		if (g_drop) { win_unbind(); win_free(); }
+		pthread_mutex_unlock(&g_win_mx);
+	}
+	return false;
+}
+
+void diatom_android_wake_fd(int fd) { atomic_store(&g_wake, fd); }
+bool diatom_android_take_background(void) { return atomic_exchange(&g_background, false); }
+
+bool diatom_android_take_resize(void)
+{
+	bool v = g_resized;
+
+	if (v && g_caps) { g_caps->surface_w = g_sw; g_caps->surface_h = g_sh; }
+	g_resized = false;
+	return v;
+}
+
+void pd_diatom_surface_set(ANativeWindow *win, int w, int h)
+{
+	if (!win) { pd_diatom_surface_clear(); return; }
+	pthread_mutex_lock(&g_win_mx);
+	/* Always taken as new: the same window at another size needs its EGL
+	 * surface made again as much as another window does. */
+	ANativeWindow_acquire(win);
+	if (g_next) ANativeWindow_release(g_next);
+	g_next = win;
+	g_new_w = w;
+	g_new_h = h;
+	pthread_mutex_unlock(&g_win_mx);
+}
+
+void pd_diatom_surface_clear(void)
+{
+	struct timespec t;
+
+	pthread_mutex_lock(&g_win_mx);
+	if (g_next) { ANativeWindow_release(g_next); g_next = NULL; }
+	if (g_bound) {
+		g_drop = true;
+		clock_gettime(CLOCK_REALTIME, &t);
+		t.tv_sec++;
+		while (g_drop && g_bound)
+			if (pthread_cond_timedwait(&g_win_cv, &g_win_mx, &t) != 0) break;
+	}
+	/* Paused or between games: current nowhere, so it goes here and now. */
+	if (!g_bound) win_free();
+	pthread_mutex_unlock(&g_win_mx);
+}
+
+void pd_diatom_background(bool background)
+{
+	int fd = atomic_load(&g_wake);
+
+	atomic_store(&g_background, background);
+	if (background && fd >= 0) {
+		ssize_t rc = write(fd, "", 1);
+		(void)rc;
+	}
+}
+
+static void *run_main(void *arg)
+{
+	int rc;
+
+	(void)arg;
+	pthread_setname_np(pthread_self(), "diatom");
+	setpriority(PRIO_PROCESS, (id_t)gettid(), -8);   /* as Android's display threads */
+	rc = diatom_main(g_conf.argc, (char **)(uintptr_t)g_conf.argv);
+	logf_(DIATOM_LOG_INFO, "main returned %d", rc);
+	fflush(stdout);
+	if (g_conf.cb.ended) g_conf.cb.ended(g_conf.cb.user, rc != 0);
+	return NULL;
+}
+
+bool pd_diatom_start(const pd_diatom_config *cfg)
+{
+	pthread_attr_t at;
+	pthread_t t;
+	char **argv;
+	bool ok;
+	int i;
+
+	if (atomic_exchange(&g_started, true)) return false;
+	g_conf = *cfg;
+	argv = calloc((size_t)cfg->argc + 1, sizeof *argv);
+	if (!argv) return false;
+	for (i = 0; i < cfg->argc; i++) argv[i] = strdup(cfg->argv[i]);
+	g_conf.argv = (const char *const *)argv;
+	if (cfg->input_shm) snprintf(g_shm_path, sizeof g_shm_path, "%s", cfg->input_shm);
+	if (cfg->tmp) setenv("TMPDIR", cfg->tmp, 1);
+	if (cfg->userdata) {
+		setenv("USERDATA_PATH", cfg->userdata, 1);
+		setenv("HOME", cfg->userdata, 1);
+	}
+	if (cfg->log) {
+		int fd = open(cfg->log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+
+		if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+	}
+	pthread_attr_init(&at);
+	/* What a main thread has; bionic's default of 1 MB is less than some
+	 * cores put on theirs. */
+	pthread_attr_setstacksize(&at, 8u << 20);
+	pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+	ok = pthread_create(&t, &at, run_main, NULL) == 0;
+	pthread_attr_destroy(&at);
+	return ok;
+}

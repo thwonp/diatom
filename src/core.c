@@ -401,8 +401,13 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 			FILE *tf;
 			const char *base = strrchr(inner, '/');
 
+#if defined(PLATFORM_ANDROID)   /* no /tmp for an app */
+			snprintf(tmp, sizeof tmp, "%s/diatom-%s", getenv("TMPDIR") ? getenv("TMPDIR") : ".",
+			         base ? base + 1 : inner);
+#else
 			snprintf(tmp, sizeof tmp, "/tmp/diatom-%s",
 			         base ? base + 1 : inner);
+#endif
 			tf = fopen(tmp, "wb");
 			if (!tf || fwrite(data, 1, len, tf) != len) {
 				if (tf) fclose(tf);

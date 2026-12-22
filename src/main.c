@@ -36,6 +36,10 @@
 #include "stylus.h"
 #include "dpadstick.h"
 #include "rewind.h"
+#if defined(PLATFORM_ANDROID)
+#include <sys/stat.h>
+#include "android_host.h"
+#endif
 
 /* --- the frame the core last handed us ----------------------------------- */
 static void       *g_frame;
@@ -341,6 +345,9 @@ static void terminate_init(void)
 		fcntl(g_wake_pipe[0], F_SETFD, FD_CLOEXEC);
 		fcntl(g_wake_pipe[1], F_SETFD, FD_CLOEXEC);
 		diatom_proto_wake_fd(g_wake_pipe[0]);
+#if defined(PLATFORM_ANDROID)
+		diatom_android_wake_fd(g_wake_pipe[1]);
+#endif
 	}
 
 	memset(&sa, 0, sizeof sa);
@@ -395,6 +402,10 @@ static const struct {
 	{ SIGABRT, "EXIT\treason=crash\tsignal=SIGABRT\n", "ERROR\tcode=crash\tmsg=SIGABRT\n" },
 };
 
+#if defined(PLATFORM_ANDROID)
+static struct sigaction g_crash_old[sizeof crash_lines / sizeof crash_lines[0]];
+#endif
+
 /* Deliberately no diatom_port_present_stop() below. It waits on a condition
  * variable, which is not async-signal-safe, and a crashed game that tears on
  * its way out is a far better outcome than one that deadlocks in a signal
@@ -447,6 +458,15 @@ static void on_crash(int sig)
 	 * signal() and raise() are both on the async-signal-safe list; sigaction()
 	 * with a memset struct is not, which is why the older-looking call is the
 	 * correct one here. */
+#if defined(PLATFORM_ANDROID)
+	/* Android's own handler writes the tombstone with the backtrace: it was
+	 * here first, so it gets the signal back. A fault happens again on return;
+	 * an abort does not. */
+	for (i = 0; i < sizeof crash_lines / sizeof crash_lines[0]; i++)
+		if (crash_lines[i].sig == sig) sigaction(sig, &g_crash_old[i], NULL);
+	if (sig == SIGABRT) raise(sig);
+	return;
+#endif
 	signal(sig, SIG_DFL);
 	raise(sig);
 }
@@ -506,7 +526,11 @@ static void install_crash_handlers(void)
 	 * is the right outcome - it is already the second failure. */
 	sigfillset(&sa.sa_mask);
 	for (i = 0; i < sizeof crash_lines / sizeof crash_lines[0]; i++)
+#if defined(PLATFORM_ANDROID)
+		sigaction(crash_lines[i].sig, &sa, &g_crash_old[i]);
+#else
 		sigaction(crash_lines[i].sig, &sa, NULL);
+#endif
 
 	atexit(on_exit_hook);
 }
@@ -1172,6 +1196,21 @@ static bool take_pause_request(void)
 	return v;
 }
 
+#if defined(PLATFORM_ANDROID)
+static bool g_backgrounded;   /* this pause is the app going to the background */
+
+/* The app is in the background and Android may kill it there without a word:
+ * what an exit would have written, written now. The game stays paused. */
+static void background_save(const diatom_session *sn)
+{
+	diatom_save_now();
+	if (sn->state_exit && diatom_state_save(g_core, sn->state_exit)) {
+		if (sn->exit_preview) write_preview(sn->exit_preview);
+		diatom_proto_send("SAVED\tpath=%s", sn->state_exit);
+	}
+}
+#endif
+
 static bool menu_pause(const diatom_session *sn, bool switcher)
 {
 	/* The pause preview goes out BEFORE PAUSED, so by the time the launcher
@@ -1204,6 +1243,13 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 	/* Symmetrical with RUNNING: the launcher may draw from here. A Menu
 	 * hold says so, and the launcher opens its game switcher instead of
 	 * the menu (TortOS plorpos-gl5.3). */
+#if defined(PLATFORM_ANDROID)
+	if (g_backgrounded) {
+		g_backgrounded = false;
+		diatom_proto_send("PAUSED\tfor=background");
+		background_save(sn);
+	} else
+#endif
 	diatom_proto_send(switcher ? "PAUSED\tfor=switcher" : "PAUSED");
 
 	/* NOT for(;;). A paused Diatom blocks here on a socket with no timeout,
@@ -1219,6 +1265,9 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 	while (!g_terminate) {
 		diatom_msg m;
 
+#if defined(PLATFORM_ANDROID)
+		if (diatom_android_take_background()) background_save(sn);
+#endif
 		switch (diatom_proto_poll(&m, -1, false)) {
 		case DIATOM_MSG_RESUME:
 			/* The launcher had the display and therefore owned the levels;
@@ -2191,6 +2240,9 @@ static int run_session_inner(const diatom_session *sn)
 	                       g_caps.audio_buffer_frames);
 #endif
 
+#if defined(PLATFORM_ANDROID)
+	(void)diatom_android_take_resize();   /* the caps are the window's own now */
+#endif
 	/* The rect is computed from BASE geometry and does not move again unless
 	 * the user asks - ADR-0011.
 	 *
@@ -2367,6 +2419,12 @@ static int run_session_inner(const diatom_session *sn)
 		uint64_t now;
 		bool ff_hide = false;   /* a fast-forward frame nobody will see: not drawn, not presented */
 
+#if defined(PLATFORM_ANDROID)
+		if (diatom_android_take_resize()) {      /* another window size: the rects follow */
+			g_canvas_mode = (diatom_scale_mode)-1;
+			apply_display(g_mode, g_filter);
+		}
+#endif
 		g_frame_fresh = false;
 		vlock = diatom_port_vsync_lock(g_ff_speed == 1 && !g_rewind_active);
 		diatom_audio_set_reach(vlock);
@@ -2702,7 +2760,13 @@ static int run_session_inner(const diatom_session *sn)
 
 		g_menu_held_switcher = false;
 
+#if defined(PLATFORM_ANDROID)
+		if (diatom_android_take_background() && diatom_proto_active()) g_backgrounded = g_pause_requested = true;
+#endif
 		if (menu_now || switcher_now || take_pause_request()) {
+#if defined(PLATFORM_ANDROID)
+			g_pause_requested = false;   /* a tap and a request at once are one pause */
+#endif
 			if (!diatom_proto_active()) {
 				if (!g_host_menu) stop = true;
 			} else {
@@ -3429,6 +3493,11 @@ int main(int argc, char **argv)
 	diatom_audio_tap_close();
 	diatom_port_shutdown();
 	free(g_frame);
+#if defined(PLATFORM_ANDROID)
+	/* A library in an app's process: nothing to exec. Nonzero asks the service
+	 * for a fresh process (pd_diatom.h, `ended`). */
+	return g_recycle || g_terminate ? 6 : 0;
+#endif
 	if (g_recycle) {
 		/* The resolved path, not /proc/self/exe: exec'd through that link the
 		 * process is named "exe", and `pidof diatom` (launch.sh) loses it. */
