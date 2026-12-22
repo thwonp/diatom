@@ -34,17 +34,20 @@
  */
 #include <SDL.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>   /* the DS Overlay's mix, inset_row */
@@ -1352,6 +1355,89 @@ static void *flip_worker(void *arg)
  * than as a name nobody recognizes. */
 static char g_audio_dev[128];
 
+/* SDL's ALSA driver starts a thread that lists the sound devices every 5 s, and
+ * on the Brick (SDL 2.30.8, alsa-lib 1.1.8, both the firmware's) every scan
+ * loses a parsed copy of the ALSA configuration: 100 KB, 1.2 MB a minute, for
+ * as long as the resident lives. SDL has no switch for the thread, so it is
+ * parked: a signal handler that waits on a pipe, let go again before SDL_Quit
+ * joins the thread.
+ *
+ * Nothing here uses the scan. It only feeds SDL_AUDIODEVICEADDED/REMOVED, which
+ * diatom_port_input_poll ignores. The jack is gain_jack_poll's, a USB or Bluetooth
+ * sink comes from the launcher as SETAUDIO, and a sink that went away shows as
+ * a failed write (diatom_port_audio_write).
+ *
+ * This leans on SDL's name for the thread. Only a thread of that name that is
+ * asleep is touched, so it holds no lock; when there is none (another SDL, no
+ * wchan in the kernel), nothing happens and the scan goes on. */
+#define SCAN_SIGNAL (SIGRTMIN + 9)
+static int g_scan_pipe[2] = { -1, -1 };
+
+static void scan_wait(int sig)
+{
+	int e = errno;
+	char c;
+
+	(void)sig;
+	while (read(g_scan_pipe[0], &c, 1) < 0 && errno == EINTR) { }
+	errno = e;
+}
+
+static bool task_file(const char *tid, const char *name, char *out, size_t cap)
+{
+	char path[64];
+	ssize_t n;
+	int fd;
+
+	snprintf(path, sizeof path, "/proc/self/task/%.16s/%s", tid, name);
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) return false;
+	n = read(fd, out, cap - 1);
+	close(fd);
+	if (n <= 0) return false;
+	out[n] = '\0';
+	return true;
+}
+
+static void scan_park(void)
+{
+	const char *drv = SDL_GetCurrentAudioDriver();
+	int tries;
+
+	if (g_scan_pipe[1] >= 0 || !drv || strcmp(drv, "alsa")) return;
+	/* The thread is new: a few ms until it has its name and sleeps. */
+	for (tries = 0; tries < 10; tries++) {
+		DIR *d = opendir("/proc/self/task");
+		struct dirent *e;
+
+		while (d && (e = readdir(d))) {
+			struct sigaction sa;
+			char b[64];
+
+			if (!task_file(e->d_name, "comm", b, sizeof b) || strcmp(b, "SDLHotplugALSA\n")) continue;
+			if (!task_file(e->d_name, "wchan", b, sizeof b) || !strstr(b, "nanosleep")) continue;
+			if (pipe(g_scan_pipe) != 0) { g_scan_pipe[0] = g_scan_pipe[1] = -1; break; }
+			fcntl(g_scan_pipe[0], F_SETFD, FD_CLOEXEC);
+			fcntl(g_scan_pipe[1], F_SETFD, FD_CLOEXEC);
+			memset(&sa, 0, sizeof sa);
+			sa.sa_handler = scan_wait;
+			sa.sa_flags = SA_RESTART;
+			sigaction(SCAN_SIGNAL, &sa, NULL);
+			syscall(SYS_tgkill, getpid(), atoi(e->d_name), SCAN_SIGNAL);
+			closedir(d);
+			diatom_port_log(DIATOM_LOG_INFO, "audio: SDL's device scan parked");
+			return;
+		}
+		if (d) closedir(d);
+		SDL_Delay(1);
+	}
+	diatom_port_log(DIATOM_LOG_INFO, "audio: SDL's device scan not found, left alone");
+}
+
+static void scan_release(void)
+{
+	if (g_scan_pipe[1] >= 0) { close(g_scan_pipe[1]); g_scan_pipe[1] = -1; }
+}
+
 /* Closing an SDL audio device JOINS its audio thread, and that thread can be
  * blocked writing to a sink that has stopped draining. So this call can fail to
  * return, and on 2026-09-05 a stalled A2DP sink did exactly that.
@@ -1382,8 +1468,10 @@ static bool audio_open(const char *name)
 	want.channels = 2;
 	want.samples  = 1024;
 
-	if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
-		return false;
+	if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return false;
+		scan_park();
+	}
 	/* allowed_changes 0: SDL hands back exactly this spec and converts behind
 	 * it, so a sink running at another rate never reaches the resampler and
 	 * caps.audio_rate stays true across a reopen. */
@@ -1629,6 +1717,7 @@ void diatom_port_shutdown(void)
 	if (g_fb_fd >= 0) close(g_fb_fd);
 	if (g_joy)        SDL_JoystickClose(g_joy);
 	if (g_audio)      SDL_CloseAudioDevice(g_audio);
+	scan_release();   /* SDL_Quit joins that thread */
 	SDL_Quit();
 }
 
