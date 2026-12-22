@@ -1368,8 +1368,8 @@ static char g_audio_dev[128];
  * a failed write (diatom_port_audio_write).
  *
  * This leans on SDL's name for the thread. Only a thread of that name that is
- * asleep is touched, so it holds no lock; when there is none (another SDL, no
- * wchan in the kernel), nothing happens and the scan goes on. */
+ * asleep is touched, so it holds no lock; when there is none (another
+ * SDL), nothing happens and the scan goes on. */
 #define SCAN_SIGNAL (SIGRTMIN + 9)
 static int g_scan_pipe[2] = { -1, -1 };
 
@@ -1398,6 +1398,16 @@ static bool task_file(const char *tid, const char *name, char *out, size_t cap)
 	return true;
 }
 
+/* In a timed sleep. The Zero 40's kernel has no wchan (no KALLSYMS); there the
+ * system call says it: 101 nanosleep, 115 clock_nanosleep on arm64. */
+static bool task_asleep(const char *tid)
+{
+	char b[160];
+
+	if (task_file(tid, "wchan", b, sizeof b) && strstr(b, "nanosleep")) return true;
+	return task_file(tid, "syscall", b, sizeof b) && (!strncmp(b, "115 ", 4) || !strncmp(b, "101 ", 4));
+}
+
 static void scan_park(void)
 {
 	const char *drv = SDL_GetCurrentAudioDriver();
@@ -1414,7 +1424,7 @@ static void scan_park(void)
 			char b[64];
 
 			if (!task_file(e->d_name, "comm", b, sizeof b) || strcmp(b, "SDLHotplugALSA\n")) continue;
-			if (!task_file(e->d_name, "wchan", b, sizeof b) || !strstr(b, "nanosleep")) continue;
+			if (!task_asleep(e->d_name)) continue;
 			if (pipe(g_scan_pipe) != 0) { g_scan_pipe[0] = g_scan_pipe[1] = -1; break; }
 			fcntl(g_scan_pipe[0], F_SETFD, FD_CLOEXEC);
 			fcntl(g_scan_pipe[1], F_SETFD, FD_CLOEXEC);
