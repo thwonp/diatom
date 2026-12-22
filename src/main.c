@@ -3522,6 +3522,9 @@ int main(int argc, char **argv)
 				fprintf(stderr, "diatom: recycle after a game with a hardware context\n");
 				g_recycle = true;
 			}
+#if defined(PLATFORM_ANDROID)
+			if (diatom_android_fresh_after()) g_recycle = true;
+#endif
 #ifdef DIATOM_RECYCLE_ANON_KB
 			{
 				long kb = self_anon_kb();

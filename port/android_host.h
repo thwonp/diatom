@@ -16,5 +16,6 @@ bool diatom_android_take_background(void);
 bool diatom_android_take_resize(void);
 /* The picture is the DS's bottom screen alone: a finger on it is the stylus. */
 void diatom_android_ds_bottom(bool on);
+bool diatom_android_fresh_after(void);   /* the game that ended wants a new process after it */
 
 #endif

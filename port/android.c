@@ -1050,7 +1050,15 @@ bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
 }
 
 bool diatom_port_finger(void) { return g_touch; }
-void diatom_port_touch_core(bool on) { g_touch_core = on; }
+/* PokeDaisy's cores, the DS one too, read the finger over their whole picture. */
+static bool g_pokedaisy;
+void diatom_port_core_name(const char *name) { g_pokedaisy = name && !strncmp(name, "PokeDaisy", 9); }
+void diatom_port_touch_core(bool on) { g_touch_core = on || g_pokedaisy; }
+
+/* They are second copies of arqGBA and DSperate, whose recompilers each take
+ * the process's fault handler: PokeDaisy DS and then DSperate passed a fault
+ * back and forth for ever. The next game gets a new process, as after a GPU core. */
+bool diatom_android_fresh_after(void) { return g_pokedaisy; }
 void diatom_android_ds_bottom(bool on) { g_ds_bottom = on; }
 
 /* The finger over the DS's bottom screen, else the cross; over the whole
