@@ -87,6 +87,11 @@ static bool g_menu_held_switcher;
 static bool g_hold_off;
 
 static diatom_core     *g_core;   /* resident, never unloaded - ADR-0006 */
+#if defined(PLATFORM_ANDROID)
+/* The exit state on disk is this very moment of the game (background_save).
+ * Off as soon as the game runs, loads, resets or changes its disc. */
+static bool             g_exit_saved;
+#endif
 
 /* Run one core frame without trusting the core with d8-d15. On 32-bit hard-float ARM
  * those are callee-saved and the pacing loop keeps frame_us/next_us in them across the
@@ -1200,17 +1205,21 @@ static bool take_pause_request(void)
 }
 
 #if defined(PLATFORM_ANDROID)
-static bool g_backgrounded;   /* this pause is the app going to the background */
+static bool g_backgrounded;   /* this pause is the app going to the background, or the launcher gone */
 
-/* The app is in the background and Android may kill it there without a word:
- * what an exit would have written, written now. The game stays paused. */
+/* The app is in the background, or its main process is gone, and Android may
+ * kill this one too without a word: what an exit would have written, written
+ * now. The game stays paused. Once: nothing has run since, so a second write -
+ * the next launcher's STOP, above all - could only be the same or worse. */
 static void background_save(const diatom_session *sn)
 {
-	diatom_save_now();
-	if (sn->state_exit && diatom_state_save(g_core, sn->state_exit)) {
+	if (!g_exit_saved) {
+		diatom_save_now();
+		if (!sn->state_exit || !diatom_state_save(g_core, sn->state_exit)) return;
 		if (sn->exit_preview) write_preview(sn->exit_preview);
-		diatom_proto_send("SAVED\tpath=%s", sn->state_exit);
+		g_exit_saved = true;
 	}
+	diatom_proto_send("SAVED\tpath=%s", sn->state_exit);
 }
 #endif
 
@@ -1270,9 +1279,16 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 
 #if defined(PLATFORM_ANDROID)
 		if (diatom_android_take_background()) background_save(sn);
-#endif
+		/* A launcher that connects now is a new one (its process died): it
+		 * must hear that a game is up, or its RUN would go unread here. */
+		switch (diatom_proto_poll(&m, -1, true)) {
+#else
 		switch (diatom_proto_poll(&m, -1, false)) {
+#endif
 		case DIATOM_MSG_RESUME:
+#if defined(PLATFORM_ANDROID)
+			g_exit_saved = false;
+#endif
 			/* The launcher had the display and therefore owned the levels;
 			 * it may have moved either while its menu was up. Re-read rather
 			 * than step from a cached value nobody is at. ADR-0020. */
@@ -1302,6 +1318,9 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			break;
 		case DIATOM_MSG_LOAD:
 			g_ff_toggled = false;   /* off on a load (plorpos-73b) */
+#if defined(PLATFORM_ANDROID)
+			g_exit_saved = false;
+#endif
 			diatom_proto_send(diatom_state_load(g_core, m.path)
 			                  ? "LOADED\tpath=%s" : "ERROR\tcode=state_rejected\tmsg=%s",
 			                  m.path);
@@ -1311,6 +1330,9 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			 * still owns the display and sends RESUME when it is done.
 			 * A disc picked just before boots with its lid shut, not into
 			 * the BIOS shell (plorpos-gkd.47.1). */
+#if defined(PLATFORM_ANDROID)
+			g_exit_saved = false;
+#endif
 			diatom_disk_close(g_core);
 			diatom_disk_settle(g_core);
 			g_core->reset();
@@ -1331,6 +1353,14 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			/* The launcher died while holding the menu open. Resuming is the
 			 * kinder failure: the alternative strands the player in a paused
 			 * game with nothing left to talk to. */
+#if defined(PLATFORM_ANDROID)
+			/* Not here. The launcher is an app's main process: Android may
+			 * kill it alone, there is nobody at the pad, and it always comes
+			 * back and connects again. Wait for it, saved and silent. */
+			diatom_port_log(DIATOM_LOG_WARN, "launcher vanished during a pause; staying paused");
+			background_save(sn);
+			break;
+#endif
 			diatom_port_log(DIATOM_LOG_WARN,
 			                "launcher vanished during menu; resuming the game");
 			return true;
@@ -1885,6 +1915,9 @@ static void rewind_hw_off(void)
  * believing in a disc that is not in the drive. */
 static void disc_set(const diatom_msg *m)
 {
+#if defined(PLATFORM_ANDROID)
+	g_exit_saved = false;
+#endif
 	if (m->index < 0 || !diatom_disk_swap(g_core, (unsigned)m->index)) {
 		diatom_proto_send("ERROR\tcode=bad_disc\tmsg=%d", m->index);
 	} else {
@@ -2093,6 +2126,9 @@ static int run_session_inner(const diatom_session *sn)
 	int i;
 
 	/* Per-game state that must not carry over from the previous session. */
+#if defined(PLATFORM_ANDROID)
+	g_exit_saved = g_backgrounded = false;
+#endif
 	memset(g_stat, 0, sizeof g_stat);
 	g_frame_w = g_frame_h = 0;
 	g_frame_pitch = 0;
@@ -2682,6 +2718,10 @@ static int run_session_inner(const diatom_session *sn)
 				diatom_cheevos_runtime_reset();
 				diatom_proto_send("RESETDONE");
 				break;
+#if defined(PLATFORM_ANDROID)
+			/* Nor may it play on with nobody there: see menu_pause. */
+			case DIATOM_MSG_HANGUP: g_backgrounded = g_pause_requested = true; break;
+#endif
 			/* HANGUP is deliberately not a stop. ADR-0008 exists so a
 			 * launcher that died cannot take a running game with it. */
 			default: state_plane_msg(&m); break;
@@ -3035,6 +3075,12 @@ static int run_session_inner(const diatom_session *sn)
 	 * it is a defect, then the state, which is a convenience. */
 	diatom_env_rumble_end();
 	diatom_save_shutdown();
+#if defined(PLATFORM_ANDROID)
+	if (g_exit_saved) {
+		g_exit_saved = false;
+		printf("diatom: exit state is the one written at the pause\n");
+	} else
+#endif
 	if (sn->state_exit) {
 		if (g_stop_lazy && !g_terminate) diatom_state_save_lazy(g_core, sn->state_exit);
 		else diatom_state_save(g_core, sn->state_exit);
