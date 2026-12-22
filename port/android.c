@@ -263,7 +263,6 @@ static bool win_bind(void)
 	return ok;
 }
 
-static void glass_new_surface(void);
 static void glass_before_swap(void);
 static void glass_after_swap(void);
 
@@ -519,6 +518,9 @@ static int      g_lock_k;                  /* refreshes per frame while locked, 
 static double   g_due;                     /* ns: the refresh the last wait ended on */
 static unsigned g_lk_frames, g_lk_miss, g_lk_off, g_lk_backoff = 600;
 static unsigned g_n_locked, g_n_slip, g_n_free;
+static double   g_delay;                   /* ns after the refresh a frame starts: phase_* below */
+static double   g_ph_min, g_ph_typ;        /* least wait this window; the last window's */
+static unsigned g_ph_n, g_ph_skip, g_ph_hold, g_ph_back, g_n_missed;
 
 static void vs_get(double *period, double *ref)
 {
@@ -567,7 +569,9 @@ void diatom_port_vsync_wait(void)
 	if (!g_lock_k) return;
 	vs_get(&p, &ref);
 	if (p <= 0) return;
+	ref += g_delay;
 	now = (double)now_ns();
+	if (g_due == 0 && g_ph_skip < 30) g_ph_skip = 30;   /* the lock begins: a start, a resume, after fast-forward */
 	due = g_due + g_lock_k * p;
 	due = ref + round((due - ref) / p) * p;     /* onto the panel's grid */
 	if (g_due == 0 || due > now + (g_lock_k + 1) * p) due = ref + ceil((now - ref) / p) * p;
@@ -591,14 +595,31 @@ void diatom_port_vsync_wait(void)
 	}
 }
 
-/* ---- what the panel showed: only with a file `diatom.glass` in TMPDIR at a
- * game's start, because asking costs a little every frame. */
+/* ---- when frames reach the glass ----
+ *
+ * EGL says, a few frames later, when SurfaceFlinger latched each one and when
+ * it was shown. Two uses:
+ *
+ * Latency. SurfaceFlinger latches at a fixed point of each refresh and wants
+ * the buffer well before the refresh that shows it (28.6 ms on the One35). A
+ * frame begun right at the refresh was done just after one such point and lay
+ * waiting for the next: 41 ms from swap to glass for NES. So the locked loop
+ * begins each frame g_delay later, moved until the frame that waits least waits
+ * PHASE_SLACK. One that misses its point - it waits most of a refresh longer,
+ * or is never shown - moves the start back, and nothing moves it forward again
+ * for 10 s, then 20 s and so on.
+ *
+ * Counting. With a file `diatom.glass` in TMPDIR as a game starts, the summary
+ * says how many frames were shown and for how long. */
+#define PHASE_SLACK 4.0e6
+#define PHASE_STEP  3.0e6
+#define PHASE_WIN   30
 static EGLBoolean (*p_nextFrameId)(EGLDisplay, EGLSurface, EGLuint64KHR *);
 static EGLBoolean (*p_timestamps)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *);
 #define GLASS_Q 32
-static struct { EGLuint64KHR id; uint64_t polled, swapped; } g_gq[GLASS_Q];
+static struct { EGLuint64KHR id; uint64_t polled, swapped; bool locked; } g_gq[GLASS_Q];
 static unsigned g_gq_w, g_gq_r;
-static bool     g_glass;
+static bool     g_ts, g_glass;
 static uint64_t g_polled_ns;
 static int64_t  g_g_last;
 static unsigned g_g_shown, g_g_lost, g_g_up[6];
@@ -606,63 +627,101 @@ static double   g_g_poll_ms, g_g_swap_ms;
 
 static void glass_begin(void)
 {
+	const char *ext = eglQueryString(g_dpy, EGL_EXTENSIONS), *off = getenv("DIATOM_PHASE");
 	char path[512];
 
 	snprintf(path, sizeof path, "%s/diatom.glass", getenv("TMPDIR") ? getenv("TMPDIR") : "/data/local/tmp");
 	p_nextFrameId = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLuint64KHR *))eglGetProcAddress("eglGetNextFrameIdANDROID");
 	p_timestamps  = (EGLBoolean (*)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *))
 	                eglGetProcAddress("eglGetFrameTimestampsANDROID");
-	g_glass = access(path, F_OK) == 0 && p_nextFrameId && p_timestamps;
+	g_ts = ext && strstr(ext, "EGL_ANDROID_get_frame_timestamps") && p_nextFrameId && p_timestamps && !(off && *off == '0');
+	g_glass = g_ts && access(path, F_OK) == 0;
 	g_gq_w = g_gq_r = 0;
 	g_g_last = 0;
 	g_g_shown = g_g_lost = 0;
 	g_g_poll_ms = g_g_swap_ms = 0;
 	memset(g_g_up, 0, sizeof g_g_up);
+	g_delay = 0;
+	g_ph_typ = 0;
+	g_ph_n = g_n_missed = 0;
+	g_ph_skip = 60;                    /* a game's first second proves nothing */
+	g_ph_hold = 0;
+	g_ph_back = 600;
 }
 
-static void glass_new_surface(void)
+/* The start moved by `ns`, within one refresh. */
+static void phase_move(double ns, double p)
 {
-	if (g_glass) eglSurfaceAttrib(g_dpy, g_es, EGL_TIMESTAMPS_ANDROID, EGL_TRUE);
-	g_gq_w = g_gq_r = 0;
-	g_g_last = 0;
+	g_delay = fmod(g_delay + ns + p, p);
+	g_ph_n = 0;
+	g_ph_typ = 0;
+	g_ph_skip = 8;                     /* frames already on their way say the old phase */
+}
+
+/* One locked frame's wait between its swap and its latch; < 0: never shown. */
+static void phase_note(double wait, double p)
+{
+	if (g_ph_skip) { g_ph_skip--; return; }
+	if (g_ph_hold) g_ph_hold--;
+	if (wait < 0 || (g_ph_typ > 0 && wait > g_ph_typ + 0.6 * p)) {
+		g_n_missed++;
+		phase_move(-PHASE_STEP, p);
+		g_ph_hold = g_ph_back;
+		if (g_ph_back < 18000) g_ph_back *= 2;
+		return;
+	}
+	if (!g_ph_n++ || wait < g_ph_min) g_ph_min = wait;
+	if (g_ph_n < PHASE_WIN) return;
+	g_ph_n = 0;
+	g_ph_typ = g_ph_min;
+	if (!g_ph_hold && g_ph_min > PHASE_SLACK + 1.0e6) phase_move(fmin(g_ph_min - PHASE_SLACK, PHASE_STEP), p);
 }
 
 static void glass_before_swap(void)
 {
 	static EGLSurface on;
 
-	if (!g_glass) return;
-	if (on != g_es || g_gq_w == 0) { on = g_es; glass_new_surface(); }
+	if (!g_ts) return;
+	if (on != g_es || g_gq_w == 0) {
+		on = g_es;
+		eglSurfaceAttrib(g_dpy, g_es, EGL_TIMESTAMPS_ANDROID, EGL_TRUE);
+		g_gq_w = g_gq_r = 0;
+		g_g_last = 0;
+	}
 	if (!p_nextFrameId(g_dpy, g_es, &g_gq[g_gq_w % GLASS_Q].id)) return;
 	g_gq[g_gq_w % GLASS_Q].polled = g_polled_ns;
 	g_gq[g_gq_w % GLASS_Q].swapped = now_ns();
+	g_gq[g_gq_w % GLASS_Q].locked = g_lock_k > 0;
 	g_gq_w++;
 }
 
 static void glass_after_swap(void)
 {
-	static const EGLint name[] = { EGL_DISPLAY_PRESENT_TIME_ANDROID };
+	static const EGLint name[] = { EGL_COMPOSITION_LATCH_TIME_ANDROID, EGL_DISPLAY_PRESENT_TIME_ANDROID };
 	double p, ref;
 
-	if (!g_glass) return;
+	if (!g_ts) return;
 	vs_get(&p, &ref);
 	while (g_gq_w - g_gq_r > 6) {
-		EGLnsecsANDROID t = 0;
+		EGLnsecsANDROID t[2] = { 0, 0 };
 		unsigned i = g_gq_r % GLASS_Q;
-		EGLBoolean ok = p_timestamps(g_dpy, g_es, g_gq[i].id, 1, name, &t);
+		EGLBoolean ok = p_timestamps(g_dpy, g_es, g_gq[i].id, 2, name, t);
 
-		if (ok && t == EGL_TIMESTAMP_PENDING_ANDROID && g_gq_w - g_gq_r < GLASS_Q - 2) break;
+		if (ok && (t[0] == EGL_TIMESTAMP_PENDING_ANDROID || t[1] == EGL_TIMESTAMP_PENDING_ANDROID) &&
+		    g_gq_w - g_gq_r < GLASS_Q - 2) break;
 		g_gq_r++;
-		if (!ok || t <= 0) { g_g_lost++; continue; }
+		if (g_gq[i].locked && p > 0 && ok)
+			phase_note(t[0] > 0 && t[1] > 0 ? (double)(t[0] - (int64_t)g_gq[i].swapped) : -1, p);
+		if (!ok || t[1] <= 0) { g_g_lost++; continue; }
 		g_g_shown++;
-		g_g_poll_ms += (double)((uint64_t)t - g_gq[i].polled) / 1e6;
-		g_g_swap_ms += (double)((uint64_t)t - g_gq[i].swapped) / 1e6;
+		g_g_poll_ms += (double)(t[1] - (int64_t)g_gq[i].polled) / 1e6;
+		g_g_swap_ms += (double)(t[1] - (int64_t)g_gq[i].swapped) / 1e6;
 		if (g_g_last && p > 0) {
-			int n = (int)round((double)(t - g_g_last) / p);
+			int n = (int)round((double)(t[1] - g_g_last) / p);
 
 			g_g_up[n < 0 ? 0 : n > 5 ? 5 : n]++;
 		}
-		g_g_last = t;
+		g_g_last = t[1];
 	}
 }
 
@@ -679,8 +738,8 @@ void diatom_port_content_fps(double fps)
 		double p, ref;
 
 		vs_get(&p, &ref);
-		printf("diatom: panel %.3f Hz: %u frame(s) locked, %u slipped, %u free\n",
-		       p > 0 ? 1e9 / p : 0.0, g_n_locked, g_n_slip, g_n_free);
+		printf("diatom: panel %.3f Hz: %u frame(s) locked, %u slipped, %u free; start %.1f ms after the refresh, "
+		       "%u latch(es) missed\n", p > 0 ? 1e9 / p : 0.0, g_n_locked, g_n_slip, g_n_free, g_delay / 1e6, g_n_missed);
 		if (g_glass && g_g_shown)
 			printf("diatom: glass: %u shown, %u never shown, up for 0/1/2/3/4/5+ refreshes %u/%u/%u/%u/%u/%u, "
 			       "poll to glass %.1f ms, swap to glass %.1f ms\n", g_g_shown, g_g_lost,
@@ -774,13 +833,23 @@ static void draw_cursor(void)
 
 void diatom_port_input_poll(void)
 {
+	static bool focus;
+	static uint32_t stale;
 	uint32_t b = 0, p = 0;
 
 	g_polled_ns = now_ns();
 	if (!g_page && g_shm_path[0]) g_page = pd_input_open(g_shm_path, false);
 	memset(g_ax, 0, sizeof g_ax);
-	if (g_page && g_page->magic == PD_INPUT_MAGIC && atomic_load(&g_page->focus)) {
-		b = atomic_load(&g_page->buttons) | atomic_exchange(&g_page->pressed, 0);
+	if (!g_page || g_page->magic != PD_INPUT_MAGIC || !atomic_load(&g_page->focus)) focus = false;
+	else {
+		b = atomic_load(&g_page->buttons);
+		/* The pad comes over from the launcher: what was pressed there, and
+		 * what is still down from it, is not the game's. main.c does the same
+		 * at a start and a resume, but focus may follow a few frames later. */
+		if (!focus) { atomic_store(&g_page->pressed, 0); stale = b; focus = true; }
+		b |= atomic_exchange(&g_page->pressed, 0);
+		stale &= b;
+		b &= ~stale;
 		g_ax[0] = atomic_load(&g_page->lx);
 		g_ax[1] = atomic_load(&g_page->ly);
 		g_ax[2] = atomic_load(&g_page->rx);
