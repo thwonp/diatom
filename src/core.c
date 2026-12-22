@@ -402,6 +402,7 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 			const char *base = strrchr(inner, '/');
 
 #if defined(PLATFORM_ANDROID)   /* no /tmp for an app */
+			if (tmp[0]) unlink(tmp);        /* the last game's: this is flash, not a tmpfs */
 			snprintf(tmp, sizeof tmp, "%s/diatom-%s", getenv("TMPDIR") ? getenv("TMPDIR") : ".",
 			         base ? base + 1 : inner);
 #else

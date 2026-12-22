@@ -18,6 +18,7 @@
  *
  * main.c is compiled with main renamed to diatom_main; pd_diatom_start (at the
  * end) runs it on a thread. */
+#define _GNU_SOURCE   /* cpu_set_t */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
@@ -26,11 +27,13 @@
 #include <android/looper.h>
 #include <android/native_window.h>
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -1038,6 +1041,36 @@ void pd_diatom_background(bool background)
 	}
 }
 
+/* Diatom's thread on the faster CPUs: all but the slowest kind. A light core
+ * idles most of each frame, so the scheduler parks it on a small CPU at a low
+ * clock and the odd heavier frame is late. Threads a core makes inherit it. A
+ * file `diatom.nopin` in TMPDIR leaves it out, to compare. */
+static void fast_cpus(void)
+{
+	long f[32] = { 0 }, lo = 0, hi = 0;
+	char path[512];
+	cpu_set_t set;
+	int i, n = 0;
+
+	snprintf(path, sizeof path, "%s/diatom.nopin", getenv("TMPDIR") ? getenv("TMPDIR") : ".");
+	if (access(path, F_OK) == 0) return;
+	CPU_ZERO(&set);
+	for (i = 0; i < 32; i++) {
+		FILE *c;
+
+		snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+		if (!(c = fopen(path, "r"))) continue;
+		if (fscanf(c, "%ld", &f[i]) != 1) f[i] = 0;
+		fclose(c);
+		if (f[i] && (!lo || f[i] < lo)) lo = f[i];
+		if (f[i] > hi) hi = f[i];
+	}
+	if (hi == lo) return;
+	for (i = 0; i < 32; i++) if (f[i] > lo) { CPU_SET(i, &set); n++; }
+	if (sched_setaffinity(0, sizeof set, &set) == 0)
+		logf_(DIATOM_LOG_INFO, "cpu: on the %d faster of the CPUs", n);
+}
+
 static void *run_main(void *arg)
 {
 	int rc;
@@ -1045,6 +1078,7 @@ static void *run_main(void *arg)
 	(void)arg;
 	pthread_setname_np(pthread_self(), "diatom");
 	setpriority(PRIO_PROCESS, (id_t)gettid(), -8);   /* as Android's display threads */
+	fast_cpus();
 	rc = diatom_main(g_conf.argc, (char **)(uintptr_t)g_conf.argv);
 	logf_(DIATOM_LOG_INFO, "main returned %d", rc);
 	fflush(stdout);
@@ -1067,7 +1101,16 @@ bool pd_diatom_start(const pd_diatom_config *cfg)
 	for (i = 0; i < cfg->argc; i++) argv[i] = strdup(cfg->argv[i]);
 	g_conf.argv = (const char *const *)argv;
 	if (cfg->input_shm) snprintf(g_shm_path, sizeof g_shm_path, "%s", cfg->input_shm);
-	if (cfg->tmp) setenv("TMPDIR", cfg->tmp, 1);
+	if (cfg->tmp) {
+		/* ROMs an earlier process unpacked there (src/core.c) go. */
+		DIR *d = opendir(cfg->tmp);
+		struct dirent *e;
+
+		setenv("TMPDIR", cfg->tmp, 1);
+		while (d && (e = readdir(d)))
+			if (!strncmp(e->d_name, "diatom-", 7)) unlinkat(dirfd(d), e->d_name, 0);
+		if (d) closedir(d);
+	}
 	if (cfg->userdata) {
 		setenv("USERDATA_PATH", cfg->userdata, 1);
 		setenv("HOME", cfg->userdata, 1);
