@@ -714,6 +714,9 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 	{ "PokeDaisy", CORE_VARSIZE },   /* GBA, GBC (mGBA's state) */
 	{ "PokeDaisy DS", CORE_VARSIZE },   /* DSperate's state, padded to its upper bound */
 	{ "DSperate",  CORE_VARSIZE },
+	/* 0.7.0 reads 0.6.0's sections, and its state grew with them; one it does
+	 * not read it refuses, and the game is rolled back. */
+	{ "Yabanjin",  CORE_VARSIZE },
 };
 
 /* States known NOT to carry over, by (core name, the version that wrote them):

@@ -276,6 +276,15 @@ static void test_kept_size(void)
 		if (i == 2 && truncate(g_state, st.st_size + 1)) {}
 		CHECK(!session(-1, 0x31, false) && !said("state_kept") && !exists(g_kept), "size: %s: not kept, not said to be", W[i]);
 	}
+	/* Yabanjin is asked: it reads an older, smaller state, or refuses it */
+	for (i = 0; i < 2; i++) {
+		bool ok;
+
+		clean(); saturn(2); g_name = "Yabanjin"; put_state("Yabanjin", "1", SZ, 0x21);
+		if (!i) g_want = SZ;
+		ok = session(-1, 0x31, false);
+		CHECK(g_unserializes && ok == !i && said("state_kept") == i && exists(g_kept) == i, "Yabanjin: %s", i ? "refused: kept" : "loaded");
+	}
 	/* an LZ4 one that is whole is kept */
 	clean(); saturn(2); put_state_lz4("Saturn", "1", SZ, 0x21);
 	CHECK(!session(-1, 0x31, false) && said("state_kept") && exists(g_kept), "size: a whole LZ4 state is kept");
