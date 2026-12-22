@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* What src/main.c asks of the Android port beyond diatom_port.h: a process
- * that is a service of an app rather than a program (plorpDroid,
+ * that is a service of an app rather than a program (plorp,
  * native/include/pd_diatom.h). Only main.c, only with PLATFORM_ANDROID. */
 #ifndef DIATOM_ANDROID_HOST_H
 #define DIATOM_ANDROID_HOST_H

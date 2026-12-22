@@ -1,6 +1,6 @@
-# diatom for Android (plorpDroid): libdiatom.so, loaded by the app's :game
+# diatom for Android (plorp): libdiatom.so, loaded by the app's :game
 # process. add_subdirectory() this and add the JNI file to it with
-# target_sources(diatom PRIVATE ...); PD_INCLUDE is plorpDroid's native/include.
+# target_sources(diatom PRIVATE ...); PD_INCLUDE is plorp's native/include.
 # No SDL. The entry points are pd_diatom.h's.
 cmake_minimum_required(VERSION 3.22)
 project(diatom C)

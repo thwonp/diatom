@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Android port (plorpDroid): diatom as a library inside an app's :game process.
+/* Android port (plorp): diatom as a library inside an app's :game process.
  *
  *   - The app owns the window. Its Surface arrives over Binder on some other
  *     thread and can go at any moment (a menu, the screen off, another app), so
@@ -904,18 +904,34 @@ static float             g_tx, g_ty;       /* the finger, surface px */
 #define STICK_ON 16384                         /* half travel, as on the other ports */
 
 /* Start held, then Select: Menu, for a pad without a key for it. Both are
- * hidden from the game until both are up. */
+ * hidden from the game until both are up. Start alone therefore waits START_HOLD
+ * for the Select that may follow, or the game would see it first (a dialog moved
+ * on, a pause); let go sooner, it is a press of START_TAP then. With Select or
+ * Menu already down it is no chord and does not wait. */
+#define START_HOLD 150000
+#define START_TAP   50000
 static uint32_t menu_chord(uint32_t b)
 {
 	const uint32_t st = DIATOM_BIT(DIATOM_BTN_START), se = DIATOM_BIT(DIATOM_BTN_SELECT);
 	static uint32_t was;
-	static bool chord;
+	static bool chord, wait;
+	static uint64_t since, tap;            /* Start went down; the late press ends */
+	uint64_t now = diatom_port_now_us();
+	uint32_t down = b & ~was;
 
 	if ((was & st) && !(was & se) && (b & st) && (b & se)) chord = true;
 	if (!(b & (st | se))) chord = false;
+	if ((down & st) && !(b & (se | DIATOM_BIT(DIATOM_BTN_MENU)))) { wait = true; since = now; }
 	was = b;
-	if (!chord) return b;
-	return (b & ~(st | se)) | (b & se ? DIATOM_BIT(DIATOM_BTN_MENU) : 0);
+	if (chord) {
+		wait = false;
+		tap = 0;
+		return (b & ~(st | se)) | (b & se ? DIATOM_BIT(DIATOM_BTN_MENU) : 0);
+	}
+	if (wait && !(b & st)) { wait = false; tap = now + START_TAP; }
+	if (wait && now - since >= START_HOLD) wait = false;
+	if (wait) return b & ~st;
+	return now < tap ? b | st : b;
 }
 
 /* The stylus without a finger, as on the GKD (port/gkd.c, TortOS plorpos-46o.4):
