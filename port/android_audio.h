@@ -12,7 +12,7 @@
 
 void android_audio_init(void);
 void android_audio_pause(void);          /* a pause or a game's end: the streams rest */
-void android_audio_game_begin(void);     /* counters to zero */
+void android_audio_game_begin(bool verbose);   /* counters to zero; verbose: each gap is logged */
 void android_audio_game_end(void);       /* one summary line */
 
 #endif

@@ -373,6 +373,18 @@ void diatom_port_shutdown(void)
 	g_pb = EGL_NO_SURFACE;
 }
 
+/* The panel lock's state; see "pacing" below. */
+static int      g_lock_k;                  /* refreshes per frame while locked, else 0 */
+static double   g_due;                     /* ns: the refresh the last wait ended on */
+static unsigned g_lk_frames, g_lk_miss, g_lk_off, g_lk_backoff = 600;
+static unsigned g_n_locked, g_n_slip, g_n_free;
+static double   g_delay;                   /* ns after the refresh a frame starts: phase_* below */
+static double   g_ph_min, g_ph_typ;        /* least wait this window; the last window's */
+static double   g_ph_slack;                /* the wait aimed at */
+static bool     g_glass;                   /* the log says what the panel showed */
+static unsigned g_ph_n, g_ph_skip, g_ph_hold, g_ph_back, g_ph_strikes, g_ph_since, g_n_missed, g_n_drained;
+static bool     g_leave_out;               /* the next locked present is not made */
+
 /* ---------- presenting ---------------------------------------------------- */
 
 static diatom_rect g_last_dst;
@@ -431,6 +443,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	g_last_dst = dst;
 	g_last_linear = filter == DIATOM_FILTER_SHARP;
 	if (!win_bind()) return;
+	if (g_leave_out && g_lock_k) { g_leave_out = false; return; }
 	draw_frame();
 	draw_cursor();
 	if (g_ov_until && diatom_port_now_us() < g_ov_until)
@@ -514,16 +527,6 @@ bool diatom_port_hw_read(uint8_t *rgba, int w, int h) { return g_hw_on && gkdgl_
  * refreshes. The resampler makes up the difference and can reach 1.5 %. */
 #define LOCK_REACH 0.012
 
-static int      g_lock_k;                  /* refreshes per frame while locked, else 0 */
-static double   g_due;                     /* ns: the refresh the last wait ended on */
-static unsigned g_lk_frames, g_lk_miss, g_lk_off, g_lk_backoff = 600;
-static unsigned g_n_locked, g_n_slip, g_n_free;
-static double   g_delay;                   /* ns after the refresh a frame starts: phase_* below */
-static double   g_ph_min, g_ph_typ;        /* least wait this window; the last window's */
-static double   g_ph_slack;                /* the wait aimed at */
-static bool     g_glass;                   /* the log says what the panel showed */
-static unsigned g_ph_n, g_ph_skip, g_ph_hold, g_ph_back, g_n_missed;
-
 static void vs_get(double *period, double *ref)
 {
 	pthread_mutex_lock(&g_vs_mx);
@@ -605,14 +608,17 @@ void diatom_port_vsync_wait(void)
  *
  * Latency. SurfaceFlinger latches at a fixed point of each refresh and wants
  * the buffer well before the refresh that shows it (28.6 ms on the One35). A
- * frame begun right at the refresh was done just after one such point and lay
- * waiting for the next: 41 ms from swap to glass for NES. So the locked loop
- * begins each frame g_delay later, moved until the frame that waits least waits
- * g_ph_slack. One that misses its point - it waits most of a refresh longer,
- * or is never shown - moves the start back and makes the margin 2 ms wider for
- * this game, and nothing moves it forward again for 10 s, then 20 s. A game
- * that misses PHASE_GIVE_UP times has frames too uneven for this (N64) and
- * starts at the refresh from then on.
+ * frame begun right at the refresh may be done just after one such point and
+ * lie waiting for the next. So the locked loop begins each frame g_delay after
+ * the refresh, moved until the frame that waits least waits g_ph_slack. One
+ * that misses its point makes that margin 2 ms wider for this game and nothing
+ * moves the start later again for 10 s, then 20 s. A game that keeps missing
+ * (N64: uneven frames) starts at the refresh from then on.
+ *
+ * A miss has a second cost. The late buffer is shown one refresh later, and so
+ * is every one after it: the queue stays one deeper, a whole refresh of latency
+ * nobody sees going. A wait of more than a refresh says so, and one frame not
+ * presented takes it back.
  *
  * Counting. With a file `diatom.glass` in TMPDIR as a game starts, the summary
  * says how many frames were shown and for how long. */
@@ -651,16 +657,18 @@ static void glass_begin(void)
 	g_delay = 0;
 	g_ph_typ = 0;
 	g_ph_slack = PHASE_SLACK;
-	g_ph_n = g_n_missed = 0;
+	g_ph_n = g_n_missed = g_n_drained = g_ph_strikes = g_ph_since = 0;
+	g_leave_out = false;
 	g_ph_skip = 60;                    /* a game's first second proves nothing */
 	g_ph_hold = 0;
 	g_ph_back = 600;
 }
 
-/* The start moved by `ns`, never before the refresh. */
-static void phase_move(double ns)
+/* The start moved by `ns`, around the refresh: 1 ms before one is most of a
+ * period after the last. */
+static void phase_move(double ns, double p)
 {
-	g_delay = fmax(g_delay + ns, 0);
+	g_delay = fmod(g_delay + ns + p, p);
 	g_ph_n = 0;
 	g_ph_typ = 0;
 	g_ph_skip = 8;                     /* frames already on their way say the old phase */
@@ -669,25 +677,40 @@ static void phase_move(double ns)
 /* One locked frame's wait between its swap and its latch; < 0: never shown. */
 static void phase_note(double wait, double p)
 {
-	if (g_n_missed >= PHASE_GIVE_UP) return;
+	const char *what = NULL;
+
 	if (g_ph_skip) { g_ph_skip--; return; }
 	if (g_ph_hold) g_ph_hold--;
+	g_ph_since++;
 	if (wait < 0 || (g_ph_typ > 0 && wait > g_ph_typ + 0.6 * p)) {
 		g_n_missed++;
+		g_ph_strikes = g_ph_since > 3600 ? 1 : g_ph_strikes + 1;
+		g_ph_since = 0;
 		if (g_glass)
 			printf("diatom: latch missed at frame %u: waited %.1f ms, usually %.1f; start was %.1f, margin %.0f ms\n",
 			       g_n_locked, wait / 1e6, g_ph_typ / 1e6, g_delay / 1e6, g_ph_slack / 1e6);
 		g_ph_slack = fmin(g_ph_slack + 2.0e6, PHASE_SLACK_MAX);
-		phase_move(g_n_missed >= PHASE_GIVE_UP ? -g_delay : -PHASE_STEP);
 		g_ph_hold = g_ph_back;
 		if (g_ph_back < 18000) g_ph_back *= 2;
+		phase_move(g_ph_strikes >= PHASE_GIVE_UP ? -g_delay : -PHASE_STEP, p);
 		return;
 	}
 	if (!g_ph_n++ || wait < g_ph_min) g_ph_min = wait;
 	if (g_ph_n < PHASE_WIN) return;
 	g_ph_n = 0;
 	g_ph_typ = g_ph_min;
-	if (!g_ph_hold && g_ph_min > g_ph_slack + 1.0e6) phase_move(fmin(g_ph_min - g_ph_slack, PHASE_STEP));
+	if (g_ph_min > p + 0.5e6) {
+		what = "one frame left out";
+		g_leave_out = true;
+		g_n_drained++;
+		g_ph_typ = 0;
+		g_ph_skip = 8;
+	} else if (!g_ph_hold && g_ph_strikes < PHASE_GIVE_UP && g_ph_min > g_ph_slack + 1.0e6) {
+		what = "start later";
+		phase_move(fmin(g_ph_min - g_ph_slack, PHASE_STEP), p);
+	}
+	if (what && g_glass)
+		printf("diatom: phase at frame %u: least wait %.1f ms, %s (%.1f)\n", g_n_locked, g_ph_min / 1e6, what, g_delay / 1e6);
 }
 
 static void glass_before_swap(void)
@@ -746,13 +769,14 @@ void diatom_port_content_fps(double fps)
 		g_lk_off = g_lk_frames = g_lk_miss = 0;
 		g_lk_backoff = 600;
 		glass_begin();
-		android_audio_game_begin();
+		android_audio_game_begin(g_glass);
 	} else if (g_fps > 0) {
 		double p, ref;
 
 		vs_get(&p, &ref);
 		printf("diatom: panel %.3f Hz: %u frame(s) locked, %u slipped, %u free; start %.1f ms after the refresh, "
-		       "%u latch(es) missed\n", p > 0 ? 1e9 / p : 0.0, g_n_locked, g_n_slip, g_n_free, g_delay / 1e6, g_n_missed);
+		       "%u latch(es) missed, %u left out\n", p > 0 ? 1e9 / p : 0.0, g_n_locked, g_n_slip, g_n_free,
+		       g_delay / 1e6, g_n_missed, g_n_drained);
 		if (g_glass && g_g_shown)
 			printf("diatom: glass: %u shown, %u never shown, up for 0/1/2/3/4/5+ refreshes %u/%u/%u/%u/%u/%u, "
 			       "poll to glass %.1f ms, swap to glass %.1f ms\n", g_g_shown, g_g_lost,

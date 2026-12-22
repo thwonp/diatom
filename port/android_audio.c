@@ -44,6 +44,8 @@ static unsigned          g_short_heard;     /* those that a later write followed
 static _Atomic unsigned  g_reopens;
 static _Atomic int       g_burst, g_bufsize, g_xruns;
 static char              g_name[128];
+static bool              g_verbose;         /* say when a gap was */
+static uint64_t          g_begun;
 
 static void logf_(diatom_log_level lvl, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void logf_(diatom_log_level lvl, const char *fmt, ...)
@@ -225,7 +227,14 @@ size_t diatom_port_audio_write(const int16_t *frames, size_t n)
 	if (!frames || !n) return 0;
 	if (!g_want) want(true);
 	pulling = atomic_load_explicit(&g_pulling, memory_order_acquire);
-	g_short_heard = atomic_load_explicit(&g_short, memory_order_relaxed);
+	{
+		unsigned sh = atomic_load_explicit(&g_short, memory_order_relaxed);
+
+		if (g_verbose && sh != g_short_heard)
+			printf("diatom: audio gap: %u callback(s), %.1f s into the game\n", sh - g_short_heard,
+			       (diatom_port_now_us() - g_begun) / 1e6);
+		g_short_heard = sh;
+	}
 	limit = pulling ? ANDROID_AUDIO_CAPACITY : ANDROID_AUDIO_CAPACITY / 2;
 	q = diatom_port_audio_queued();
 	room = q < limit ? limit - q : 0;
@@ -259,8 +268,10 @@ bool diatom_port_level_get(diatom_level_kind k, int *i, int *c) { (void)k; (void
 bool diatom_port_level_set(diatom_level_kind k, int i, int c)   { (void)k; (void)i; (void)c; return false; }
 int  diatom_port_take_skip(void) { return 0; }
 
-void android_audio_game_begin(void)
+void android_audio_game_begin(bool verbose)
 {
+	g_verbose = verbose;
+	g_begun = diatom_port_now_us();
 	/* The last game's tail. Safe with no stream pulling, which there is not
 	 * between games: g_r is the callback's otherwise. */
 	if (!atomic_load(&g_pulling)) atomic_store(&g_r, atomic_load(&g_w));
