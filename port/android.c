@@ -821,8 +821,8 @@ static uint32_t menu_chord(uint32_t b)
 }
 
 /* The stylus without a finger, as on the GKD (port/gkd.c, TortOS plorpos-46o.4):
- * in a DS layout the left stick moves a cross over the bottom screen and the
- * stylus hotkey presses it. */
+ * in a DS layout a stick moves a cross over the bottom screen and the stylus
+ * hotkey presses it. The right one: the left stays the game's d-pad. */
 #define CURSOR_DEAD    2900
 #define CURSOR_CROSS_S 0.8f
 #define CURSOR_HIDE_S  2.0f
@@ -853,11 +853,11 @@ static void cursor_tick(void)
 		g_cy = b.y + b.h / 2.0f;
 	}
 	if (dt > 0.05f) dt = 0.05f;
-	g_cur_idle = stick_speed(g_ax[0]) || stick_speed(g_ax[1]) || g_stylus ? 0 : g_cur_idle + dt;
+	g_cur_idle = stick_speed(g_ax[2]) || stick_speed(g_ax[3]) || g_stylus ? 0 : g_cur_idle + dt;
 	if (g_touch) g_cur_idle = CURSOR_HIDE_S;
 	v = b.w / CURSOR_CROSS_S;
-	g_cx = fminf(fmaxf(g_cx + stick_speed(g_ax[0]) * v * dt, b.x), b.x + b.w - 1);
-	g_cy = fminf(fmaxf(g_cy + stick_speed(g_ax[1]) * v * dt, b.y), b.y + b.h - 1);
+	g_cx = fminf(fmaxf(g_cx + stick_speed(g_ax[2]) * v * dt, b.x), b.x + b.w - 1);
+	g_cy = fminf(fmaxf(g_cy + stick_speed(g_ax[3]) * v * dt, b.y), b.y + b.h - 1);
 }
 
 static void draw_cursor(void)
@@ -905,16 +905,16 @@ void diatom_port_input_poll(void)
 	cursor_tick();
 
 	b = menu_chord(b);
-	if (!g_split) {                   /* a DS's left stick is the cursor's */
-		if (g_ax[1] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SUP);
-		if (g_ax[1] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SDOWN);
-		if (g_ax[0] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SLEFT);
-		if (g_ax[0] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SRIGHT);
+	if (g_ax[1] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SUP);
+	if (g_ax[1] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SDOWN);
+	if (g_ax[0] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SLEFT);
+	if (g_ax[0] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_SRIGHT);
+	if (!g_split) {                   /* a DS's right stick is the cursor's */
+		if (g_ax[3] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSUP);
+		if (g_ax[3] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSDOWN);
+		if (g_ax[2] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSLEFT);
+		if (g_ax[2] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSRIGHT);
 	}
-	if (g_ax[3] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSUP);
-	if (g_ax[3] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSDOWN);
-	if (g_ax[2] <= -STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSLEFT);
-	if (g_ax[2] >=  STICK_ON) b |= DIATOM_BIT(DIATOM_BTN_RSRIGHT);
 	g_buttons = b;
 }
 
