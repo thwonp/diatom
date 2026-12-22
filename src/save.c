@@ -429,10 +429,10 @@ static bool kept_move(const char *path, bool aside)
 	char k[1100], b[1100], bk[1110];
 
 	if (snprintf(k, sizeof k, "%s.kept", path) >= (int)sizeof k) return false;
-	if (replace_file(aside ? path : k, aside ? k : path) != 0) return false;
+	if (replace_file_sync(aside ? path : k, aside ? k : path) != 0) return false;
 	if (state_bmp(path, b, sizeof b)) {
 		snprintf(bk, sizeof bk, "%s.kept", b);
-		if (replace_file(aside ? b : bk, aside ? bk : b) != 0) unlink(aside ? bk : b);
+		if (replace_file_sync(aside ? b : bk, aside ? bk : b) != 0) unlink(aside ? bk : b);
 	}
 	return true;
 }
@@ -469,10 +469,10 @@ static void kept_swap(const char *path)
 	kept_move(path, false);
 	if (!had) return;
 	snprintf(to, sizeof to, "%s.kept", path);
-	replace_file(t, to);
+	replace_file_sync(t, to);
 	if (b[0]) {
 		snprintf(to, sizeof to, "%s.kept", b);
-		replace_file(bt, to);
+		replace_file_sync(bt, to);
 	}
 }
 
@@ -964,7 +964,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 			char aside[sizeof marker + 16];
 			snprintf(aside, sizeof aside, "%s.unloadable", path);
 			fclose(f);
-			if (replace_file(path, aside) != 0) unlink(path);
+			if (replace_file_sync(path, aside) != 0) unlink(path);
 			unlink(marker);
 			logf_(DIATOM_LOG_ERROR, "state: %s %s -> %s %s: the last try did not return; set aside (%s)",
 			      h.core_name, h.core_version, nn, nv, aside);
