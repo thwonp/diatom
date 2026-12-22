@@ -460,11 +460,11 @@ static void on_crash(int sig)
 	 * correct one here. */
 #if defined(PLATFORM_ANDROID)
 	/* Android's own handler writes the tombstone with the backtrace: it was
-	 * here first, so it gets the signal back. A fault happens again on return;
-	 * an abort does not. */
+	 * here first, so it gets the signal back. Raised now, it is blocked until
+	 * this returns and then lands where the fault was. */
 	for (i = 0; i < sizeof crash_lines / sizeof crash_lines[0]; i++)
 		if (crash_lines[i].sig == sig) sigaction(sig, &g_crash_old[i], NULL);
-	if (sig == SIGABRT) raise(sig);
+	raise(sig);
 	return;
 #endif
 	signal(sig, SIG_DFL);

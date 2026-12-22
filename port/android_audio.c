@@ -35,9 +35,12 @@ static pthread_cond_t    g_cv = PTHREAD_COND_INITIALIZER;
 static bool              g_want;            /* guarded by g_mx: a game is sounding */
 static bool              g_up;              /* the control thread exists */
 static _Atomic bool      g_dead;            /* the route went; reopen */
-static _Atomic bool      g_pulling;         /* the callback has run since the last start */
+static _Atomic bool      g_pulling;         /* the sink takes sound: START_CALLS callbacks since the open */
+static _Atomic int       g_calls;
+#define START_CALLS 6
 static _Atomic bool      g_muted;
 static _Atomic unsigned  g_short;           /* callbacks that found too little */
+static unsigned          g_short_heard;     /* those that a later write followed: gaps, not a game's end */
 static _Atomic unsigned  g_reopens;
 static _Atomic int       g_burst, g_bufsize, g_xruns;
 static char              g_name[128];
@@ -63,6 +66,15 @@ static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *
 	int16_t *o = out;
 
 	(void)user;
+	/* A new stream asks for its first buffers at once and then for nothing
+	 * until the hardware is awake (a cold one took over a second on the Odin):
+	 * those get silence, and only then does the queue count as drained. */
+	if (atomic_load_explicit(&g_calls, memory_order_relaxed) < START_CALLS) {
+		memset(o, 0, (size_t)n * 4);
+		if (atomic_fetch_add(&g_calls, 1) + 1 == START_CALLS)
+			atomic_store_explicit(&g_pulling, true, memory_order_release);
+		return AAUDIO_CALLBACK_RESULT_CONTINUE;
+	}
 	first = RING - r % RING;
 	if (first > take) first = take;
 	if (atomic_load_explicit(&g_muted, memory_order_relaxed)) memset(o, 0, take * 4);
@@ -72,9 +84,7 @@ static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *
 	}
 	memset(o + take * 2, 0, ((uint32_t)n - take) * 4);
 	atomic_store_explicit(&g_r, r + take, memory_order_release);
-	if (take < (uint32_t)n && atomic_load_explicit(&g_pulling, memory_order_relaxed))
-		atomic_fetch_add_explicit(&g_short, 1, memory_order_relaxed);
-	atomic_store_explicit(&g_pulling, true, memory_order_release);
+	if (take < (uint32_t)n) atomic_fetch_add_explicit(&g_short, 1, memory_order_relaxed);
 
 	/* Google's own tuning: a deeper device buffer after each xrun. */
 	{
@@ -123,6 +133,7 @@ static AAudioStream *out_open(void)
 	g_burst = AAudioStream_getFramesPerBurst(s);
 	g_bufsize = AAudioStream_setBufferSizeInFrames(s, g_burst * 2);
 	g_xruns = 0;
+	atomic_store(&g_calls, 0);
 	logf_(DIATOM_LOG_INFO, "audio: opened device %d at %d Hz, burst %d, buffer %d of %d%s",
 	      AAudioStream_getDeviceId(s), AAudioStream_getSampleRate(s), g_burst, g_bufsize,
 	      AAudioStream_getBufferCapacityInFrames(s),
@@ -214,6 +225,7 @@ size_t diatom_port_audio_write(const int16_t *frames, size_t n)
 	if (!frames || !n) return 0;
 	if (!g_want) want(true);
 	pulling = atomic_load_explicit(&g_pulling, memory_order_acquire);
+	g_short_heard = atomic_load_explicit(&g_short, memory_order_relaxed);
 	limit = pulling ? ANDROID_AUDIO_CAPACITY : ANDROID_AUDIO_CAPACITY / 2;
 	q = diatom_port_audio_queued();
 	room = q < limit ? limit - q : 0;
@@ -253,13 +265,14 @@ void android_audio_game_begin(void)
 	 * between games: g_r is the callback's otherwise. */
 	if (!atomic_load(&g_pulling)) atomic_store(&g_r, atomic_load(&g_w));
 	atomic_store(&g_short, 0);
+	g_short_heard = 0;
 	atomic_store(&g_reopens, 0);
 }
 
 void android_audio_game_end(void)
 {
 	printf("diatom: aaudio: %u short callback(s), %d device xrun(s), %u reopen(s), burst %d, buffer %d\n",
-	       atomic_load(&g_short), atomic_load(&g_xruns), atomic_load(&g_reopens),
+	       g_short_heard, atomic_load(&g_xruns), atomic_load(&g_reopens),
 	       atomic_load(&g_burst), atomic_load(&g_bufsize));
 }
 
