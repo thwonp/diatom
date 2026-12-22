@@ -2316,6 +2316,9 @@ bool diatom_port_pace(bool want)
 static uint64_t g_blit_t0, g_blit_us;
 uint64_t diatom_port_blit_us(void) { return g_blit_us; }
 
+static bool g_waited;   /* the last present waited for the flip queue */
+bool diatom_port_present_waited(void) { return g_waited; }
+
 void diatom_port_present(const void *src, int w, int h, size_t pitch,
                          diatom_pixfmt fmt, diatom_rect dst,
                          diatom_filter filter)
@@ -2324,6 +2327,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	bool rect_changed;
 	int page;
 
+	g_waited = false;
 	audio_debug_tick();
 	/* Dupe frame: the front page already shows it. Nothing to draw, nothing
 	 * to flip - except when paced, where a picture waits only for the flip
@@ -2335,8 +2339,10 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	if (!src || w <= 0 || h <= 0) {
 		if (!src && g_pace && g_flip_running && !g_win && g_presented && !g_handed_over) {
 			pthread_mutex_lock(&g_flip_mx);
-			while (g_flip_running && g_pending >= 0)
+			while (g_flip_running && g_pending >= 0) {
+				g_waited = true;
 				pthread_cond_wait(&g_flip_idle, &g_flip_mx);
+			}
 			g_pending = g_inflight >= 0 ? g_inflight : g_front;
 			pthread_cond_signal(&g_flip_cv);
 			pthread_mutex_unlock(&g_flip_mx);
@@ -2457,8 +2463,10 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	 * thread has not started panning it, so overwriting it just replaces a
 	 * frame nobody saw with a newer one. Latest wins. */
 	pthread_mutex_lock(&g_flip_mx);
-	while (g_pace && g_flip_running && g_pending >= 0)
+	while (g_pace && g_flip_running && g_pending >= 0) {
+		g_waited = true;
 		pthread_cond_wait(&g_flip_idle, &g_flip_mx);
+	}
 	for (page = 0; page < g_pages; page++)
 		if (page != g_front && page != g_inflight && page != g_pending)
 			break;
