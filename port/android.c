@@ -613,7 +613,8 @@ void diatom_port_vsync_wait(void)
  * the refresh, moved until the frame that waits least waits g_ph_slack. One
  * that misses its point makes that margin 2 ms wider for this game and nothing
  * moves the start later again for 10 s, then 20 s. A game that keeps missing
- * (N64: uneven frames) starts at the refresh from then on.
+ * (N64, a PlayStation disc loading) starts at the refresh until a minute has
+ * gone without a miss.
  *
  * A miss has a second cost. The late buffer is shown one refresh later, and so
  * is every one after it: the queue stays one deeper, a whole refresh of latency
@@ -622,7 +623,7 @@ void diatom_port_vsync_wait(void)
  *
  * Counting. With a file `diatom.glass` in TMPDIR as a game starts, the summary
  * says how many frames were shown and for how long. */
-#define PHASE_SLACK 4.0e6
+#define PHASE_SLACK 6.0e6      /* 4 was missed about once in 1000 frames on both handhelds */
 #define PHASE_SLACK_MAX 10.0e6
 #define PHASE_STEP  3.0e6
 #define PHASE_WIN   30
@@ -681,10 +682,10 @@ static void phase_note(double wait, double p)
 
 	if (g_ph_skip) { g_ph_skip--; return; }
 	if (g_ph_hold) g_ph_hold--;
-	g_ph_since++;
+	if (++g_ph_since > 3600) g_ph_strikes = 0;
 	if (wait < 0 || (g_ph_typ > 0 && wait > g_ph_typ + 0.6 * p)) {
 		g_n_missed++;
-		g_ph_strikes = g_ph_since > 3600 ? 1 : g_ph_strikes + 1;
+		g_ph_strikes++;
 		g_ph_since = 0;
 		if (g_glass)
 			printf("diatom: latch missed at frame %u: waited %.1f ms, usually %.1f; start was %.1f, margin %.0f ms\n",
