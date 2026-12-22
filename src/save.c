@@ -102,6 +102,10 @@ static void logf_(diatom_log_level lvl, const char *fmt, ...)
 	diatom_port_log(lvl, buf);
 }
 
+/* The states this game's core refused (A STATE THE CORE REFUSED IS KEPT). */
+#define REFUSED_MAX 8                    /* the launcher's Auto and six slots, and one */
+static char g_refused[REFUSED_MAX][1088];
+
 /* write, fsync, rename, sync. The rename is what makes it atomic: a power cut
  * can lose the new save but can never corrupt the old one. fsync measured free
  * on this filesystem, so there is no argument for skipping it. The sync is for
@@ -177,6 +181,11 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 {
 	char  name[512];
 	FILE *f;
+
+	/* A new game: what the last one's core refused is over. A write still
+	 * going may put its state back, so it goes first. */
+	diatom_state_wait();
+	memset(g_refused, 0, sizeof g_refused);
 
 	if (!c->get_memory_data || !c->get_memory_size || !rom_path) return true;
 
@@ -367,6 +376,106 @@ static void marker_clear(const char *path)
 	if (snprintf(m, sizeof m, "%s.loading", path) < (int)sizeof m) unlink(m);
 }
 
+/* ============================================================================
+ * A STATE THE CORE REFUSED IS KEPT (TortOS plorpos-0spp.53).
+ * ============================================================================
+ *
+ * The case it is for: a DS state made without BIOS dumps cannot be resumed once
+ * the dumps are on the card, and the reverse. The core says so and the game
+ * starts from the beginning - and the exit autosave then wrote over the one
+ * state that adding or removing three files would have brought back.
+ *
+ * So a state the core itself said no to is remembered for the session, and the
+ * first save over it moves it to `<state>.kept` instead (its picture,
+ * <name>.bmp, to <name>.bmp.kept). A load the core refuses, or that finds no
+ * state, tries the kept one; if that loads the two change places, so each BIOS
+ * setup finds its own state again however often the files come and go. One kept
+ * file per state, never more: a newer refused one replaces it.
+ *
+ * Moved at the save and not at the refusal, so a crash in between leaves the
+ * slot as it was and the launcher's list never loses a slot. A state refused
+ * for its header or its size is not kept: no later run could load it. */
+static int refused_find(const char *path)
+{
+	int i;
+
+	for (i = 0; i < REFUSED_MAX; i++)
+		if (!strcmp(g_refused[i], path)) return i;
+	return -1;
+}
+
+static void refused_set(const char *path, bool on)
+{
+	int i = refused_find(path);
+
+	if (!on) { if (i >= 0) g_refused[i][0] = '\0'; return; }
+	if (i < 0 && (i = refused_find("")) >= 0)
+		snprintf(g_refused[i], sizeof g_refused[i], "%s", path);
+}
+
+/* The picture the launcher keeps beside a state: <name>.state, <name>.bmp. */
+static bool state_bmp(const char *path, char *out, size_t n)
+{
+	size_t len = strlen(path);
+
+	if (len < 6 || strcmp(path + len - 6, ".state") != 0) return false;
+	return snprintf(out, n, "%.*s.bmp", (int)(len - 6), path) < (int)n;
+}
+
+/* path -> path.kept, or back. A picture that is not there must not leave the
+ * other state's behind in its place. */
+static bool kept_move(const char *path, bool aside)
+{
+	char k[1100], b[1100], bk[1110];
+
+	if (snprintf(k, sizeof k, "%s.kept", path) >= (int)sizeof k) return false;
+	if (rename(aside ? path : k, aside ? k : path) != 0) return false;
+	if (state_bmp(path, b, sizeof b)) {
+		snprintf(bk, sizeof bk, "%s.kept", b);
+		if (rename(aside ? b : bk, aside ? bk : b) != 0) unlink(aside ? bk : b);
+	}
+	return true;
+}
+
+/* Before a save: true when a refused state was moved out of its way. */
+static bool kept_aside(const char *path)
+{
+	if (refused_find(path) < 0 || !kept_move(path, true)) return false;
+	refused_set(path, false);
+	logf_(DIATOM_LOG_INFO, "state: the refused %s is kept as .kept", path);
+	return true;
+}
+
+/* That save failed: the slot is as it was. */
+static void kept_undo(const char *path)
+{
+	if (kept_move(path, false)) refused_set(path, true);
+}
+
+/* The kept state is the one that loaded: it takes the slot back, and what was
+ * there (if anything) is the kept one now. */
+static void kept_swap(const char *path)
+{
+	char t[1100], b[1100] = "", bt[1110] = "", to[1110];
+	bool had;
+
+	if (snprintf(t, sizeof t, "%s.swap", path) >= (int)sizeof t) return;
+	had = rename(path, t) == 0;
+	if (!had && access(path, F_OK) == 0) return;    /* never over a state still there */
+	if (had && state_bmp(path, b, sizeof b)) {
+		snprintf(bt, sizeof bt, "%s.swap", b);
+		if (rename(b, bt) != 0) unlink(bt);
+	}
+	kept_move(path, false);
+	if (!had) return;
+	snprintf(to, sizeof to, "%s.kept", path);
+	rename(t, to);
+	if (b[0]) {
+		snprintf(to, sizeof to, "%s.kept", b);
+		rename(bt, to);
+	}
+}
+
 /* The state to write, header and payload in one malloc'd buffer; NULL if the
  * core cannot serialise. *total is its size, *payload the core's part. */
 static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
@@ -433,7 +542,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 /* One deferred write at a time. Anything that reads or replaces a state file
  * calls diatom_state_wait first, so a launch straight after a quit loads the
  * state that quit wrote, never the one before it. */
-static struct { char path[1088]; uint8_t *buf; size_t total, payload; } g_lz;
+static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; } g_lz;
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
@@ -444,7 +553,8 @@ static void *lazy_write(void *arg)
 		marker_clear(g_lz.path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
-	}
+	} else if (g_lz.aside)
+		kept_undo(g_lz.path);
 	free(g_lz.buf);
 	g_lz.buf = NULL;
 	return NULL;
@@ -467,6 +577,7 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	g_lz.buf = buf; g_lz.total = total; g_lz.payload = payload;
+	g_lz.aside = kept_aside(path);   /* here, not on the thread: the launcher writes the new picture next */
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) {
 		g_lz_live = true;
 		return true;
@@ -480,13 +591,15 @@ bool diatom_state_save(diatom_core *c, const char *path)
 {
 	uint8_t *buf;
 	size_t   total, payload;
-	bool     ok;
+	bool     ok, aside;
 
 	if (!path) return false;
 	diatom_state_wait();
 	if (!(buf = state_build(c, &total, &payload))) return false;
+	aside = kept_aside(path);
 	ok = write_atomic(path, buf, total);
 	free(buf);
+	if (!ok && aside) kept_undo(path);
 	if (ok) {
 		marker_clear(path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
@@ -789,7 +902,10 @@ static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
 	return ok;
 }
 
-bool diatom_state_load(diatom_core *c, const char *path)
+enum { LOAD_NO, LOAD_OK, LOAD_REFUSED };   /* REFUSED: read, and the core said no */
+
+/* *tell: the player should hear that an older version's state did not load. */
+static int state_load_file(diatom_core *c, const char *path, bool *tell)
 {
 	struct state_header h;
 	struct retro_system_info si;
@@ -799,17 +915,15 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	bool     ok, compat = false, window = false;
 	char     marker[1100];
 
-	if (!c->unserialize || !path) return false;
-	diatom_state_wait();
 	f = fopen(path, "rb");
-	if (!f) return false;                     /* absent is not an error */
+	if (!f) return LOAD_NO;                     /* absent is not an error */
 
 	if (fread(&h, 1, sizeof h, f) != sizeof h ||
 	    memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
 	    (h.version != STATE_VERSION && h.version != STATE_VERSION_RAW)) {
 		logf_(DIATOM_LOG_WARN, "state: %s is not a Diatom state", path);
 		fclose(f);
-		return false;
+		return LOAD_NO;
 	}
 
 	/* A state is only meaningful to the exact core that wrote it. Refusing is
@@ -834,7 +948,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 			logf_(DIATOM_LOG_WARN, "state: %s was written by %s %s, this is %s %s",
 			      path, h.core_name, h.core_version, nn, nv);
 			fclose(f);
-			return false;
+			return LOAD_NO;
 		}
 	}
 	if (compat) {
@@ -844,7 +958,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 
 		if (snprintf(marker, sizeof marker, "%s.loading", path) >= (int)sizeof marker) {
 			fclose(f);
-			return false;
+			return LOAD_NO;
 		}
 		if (access(marker, F_OK) == 0) {
 			char aside[sizeof marker + 16];
@@ -854,20 +968,20 @@ bool diatom_state_load(diatom_core *c, const char *path)
 			unlink(marker);
 			logf_(DIATOM_LOG_ERROR, "state: %s %s -> %s %s: the last try did not return; set aside (%s)",
 			      h.core_name, h.core_version, nn, nv, aside);
-			compat_notice(path);
-			return false;
+			*tell = true;
+			return LOAD_NO;
 		}
 		if (!state_compat_size_ok(h.payload, c->serialize_size(), window)) {
 			logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: size %u does not fit (core %zu), not tried",
 			      h.core_name, h.core_version, nn, nv, (unsigned)h.payload,
 			      c->serialize_size());
 			fclose(f);
-			compat_notice(path);
-			return false;
+			*tell = true;
+			return LOAD_NO;
 		}
 	}
 	buf = malloc(h.payload);
-	if (!buf) { fclose(f); return false; }
+	if (!buf) { fclose(f); return LOAD_NO; }
 	if (h.version == STATE_VERSION) {
 		/* The block is the rest of the file. */
 		if (fseek(f, 0, SEEK_END) == 0) zn = ftell(f) - (long)sizeof h;
@@ -887,7 +1001,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	if (!ok) {
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
 		free(buf);
-		return false;
+		return LOAD_NO;
 	}
 
 	if (compat) {
@@ -907,9 +1021,9 @@ bool diatom_state_load(diatom_core *c, const char *path)
 				unlink(marker);
 				logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: %s", h.core_name, h.core_version,
 				      si.library_name, si.library_version, why);
-				compat_notice(path);
+				*tell = true;
 				free(buf);
-				return false;
+				return LOAD_NO;
 			}
 			/* Only the armGBA 1.6 state in arqGBA, once, on this copy. */
 			if (!strcmp(h.core_name, "armGBA") && !strcmp(h.core_version, "1.6") &&
@@ -922,10 +1036,10 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		      h.core_name, h.core_version,
 		      si.library_name ? si.library_name : "?",
 		      si.library_version ? si.library_version : "?", why);
-		if (!ok) compat_notice(path);
+		if (!ok) *tell = true;
 		free(buf);
 		if (ok) diatom_cheevos_runtime_reset();
-		return ok;
+		return ok ? LOAD_OK : LOAD_REFUSED;
 	}
 	ok = c->unserialize(buf, h.payload);
 	marker_clear(path);
@@ -940,5 +1054,26 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	 * progress nobody made, and a call site added later would inherit the
 	 * fix instead of having to remember it. */
 	if (ok) diatom_cheevos_runtime_reset();
-	return ok;
+	return ok ? LOAD_OK : LOAD_REFUSED;
+}
+
+bool diatom_state_load(diatom_core *c, const char *path)
+{
+	char kept[1100];
+	bool tell = false, quiet = false;
+	int  r;
+
+	if (!c->unserialize || !path) return false;
+	diatom_state_wait();
+	r = state_load_file(c, path, &tell);
+	if (r != LOAD_OK && snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept &&
+	    access(kept, F_OK) == 0 && state_load_file(c, kept, &quiet) == LOAD_OK) {
+		kept_swap(path);
+		logf_(DIATOM_LOG_INFO, "state: the kept one loaded, back as %s", path);
+		r = LOAD_OK;
+	}
+	refused_set(path, r == LOAD_REFUSED);
+	if (r == LOAD_REFUSED) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
+	else if (r != LOAD_OK && tell) compat_notice(path);
+	return r == LOAD_OK;
 }

@@ -2600,7 +2600,10 @@ static int run_session_inner(const diatom_session *sn)
 			case DIATOM_MSG_SAVE: {
 				bool ok = diatom_state_save(g_core, m.path);
 
-				if (ok && m.preview[0]) write_preview(m.preview);
+				/* After the state, which may have moved the old picture
+				 * away with its own (save.c, kept_aside). None at all
+				 * rather than the last save's. */
+				if (ok && m.preview[0] && !write_preview(m.preview)) unlink(m.preview);
 				diatom_proto_send(ok ? "SAVED\tpath=%s"
 				                     : "ERROR\tcode=save_failed\tmsg=%s", m.path);
 				break;
