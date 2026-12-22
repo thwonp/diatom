@@ -495,8 +495,14 @@ send("STOP"); got = drain(3.0)
 check_that("the game still ends normally after all that",
            any(l.startswith("EXIT") for l in got), got)
 
-send("QUIT"); time.sleep(0.4)
-s.close(); p.terminate(); p.wait(timeout=5)
+# A TERM (the launcher sends one when a STOP goes unanswered for 2.5 s) ends the
+# game like a STOP: STOPPING before the exit saves, or the launcher's KILL lands
+# in them (TortOS plorpos-d4g6).
+send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so"); drain(3.0)
+p.terminate(); got = drain(3.0)
+check("a TERM says STOPPING, then EXIT",
+      [l.split("\t")[0] for l in got if l.startswith(("STOPPING", "EXIT"))], ["STOPPING", "EXIT"])
+s.close(); p.wait(timeout=5)
 
 # The quiet, as heard. The stub core plays an unbroken 440 Hz tone, so the one
 # long run of exact zeros in the tap is the quiet - sessions start with 43 ms
