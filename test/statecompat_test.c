@@ -294,6 +294,98 @@ static void test_kept_size(void)
 	clean();
 }
 
+/* ---- a save newer than the resume point (plorpos-lxzb.17) -------------------
+ * A core with 64 bytes of battery memory, in its state too: byte 0 of both. */
+static uint8_t g_batt[64];
+static size_t  g_batt_n;
+static void  *b_data(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM && g_batt_n ? g_batt : NULL; }
+static size_t b_size(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? g_batt_n : 0; }
+static char   g_srm[300], g_slot[300], g_sbmp[300];
+
+static void put_srm(int v) { uint8_t b[64]; FILE *f = fopen(g_srm, "wb"); memset(b, v, 64); fwrite(b, 64, 1, f); fclose(f); }
+
+/* RUN to EXIT, in run_session_inner's order. fill 0: ends without an exit state. */
+static bool batt(const char *slot, uint8_t save, uint8_t fill, bool lazy)
+{
+	bool r;
+	g_proto[0] = 0;
+	memset(g_mem, 0, SZ); memset(g_batt, 0, 64);
+	diatom_save_init(&g_core, g_dir, "g.nds");
+	r = diatom_state_resume(&g_core, g_state, slot);
+	if (save) memset(g_batt, save, 64);
+	diatom_save_shutdown();
+	if (fill) {
+		memset(g_mem, fill, SZ);
+		if (lazy) diatom_state_save_lazy(&g_core, g_state); else diatom_state_save(&g_core, g_state);
+		diatom_state_wait();
+		put_byte(g_bmp, fill);
+	}
+	return r;
+}
+
+static void test_newer(void)
+{
+	int lazy;
+	void  *(*gd)(unsigned) = g_core.get_memory_data;
+	size_t (*gs)(unsigned) = g_core.get_memory_size;
+#define NEW() do { clean(); unlink(g_srm); unlink(g_slot); unlink(g_sbmp); g_batt_n = 64; } while (0)
+
+	snprintf(g_srm, sizeof g_srm, "%s/g.srm", g_dir);
+	snprintf(g_slot, sizeof g_slot, "%s/g.2.state", g_dir);
+	snprintf(g_sbmp, sizeof g_sbmp, "%s/g.2.bmp", g_dir);
+	g_core.get_memory_data = b_data; g_core.get_memory_size = b_size;
+
+	for (lazy = 0; lazy < 2; lazy++) {
+		NEW();
+		CHECK(!batt(g_slot, 1, 0x21, lazy) && !g_proto[0] && get_byte(g_srm) == 1, "newer: first play");
+		CHECK(batt(g_slot, 0, 0x22, lazy) && !g_proto[0], "newer: the same save: resumed");
+		CHECK(batt(g_slot, 2, 0x23, lazy) && batt(g_slot, 0, 0, lazy) && mem_is(0x23), "newer: saved, then quit: resumed");
+		put_srm(9);
+		CHECK(!batt(g_slot, 0, 0, lazy) && said("save_newer") && g_batt[0] == 9, "newer: another device's save: started from it");
+		CHECK(!exists(g_state) && exists(g_slot) && get_byte(g_sbmp) == 0x23 && !exists(g_bmp), "newer: the old point and its picture are in the slot");
+		CHECK(!batt(g_slot, 0, 0x31, lazy) && !g_proto[0] && batt(g_slot, 0, 0, lazy) && mem_is(0x31), "newer: played on: resumed again, nothing said");
+		diatom_save_init(&g_core, g_dir, "g.nds");
+		CHECK(diatom_state_load(&g_core, g_slot) && mem_is(0x23), "newer: the slot loads when the player picks it");
+		diatom_save_shutdown();
+	}
+
+	/* every slot full: untouched until the next save, then .kept */
+	NEW(); batt("", 1, 0x21, false); put_srm(9);
+	CHECK(!batt("", 0, 0, false) && said("save_newer_kept") && exists(g_state) && !exists(g_kept), "newer: no slot: left where it is");
+	CHECK(!batt("", 0, 0x31, false) && exists(g_kept) && get_byte(g_kbmp) == 0x21, "newer: ...and kept at the next save");
+	unlink(g_state);
+	CHECK(!batt("", 0, 0, false) && exists(g_kept), "newer: a kept one older than the save is not resumed either");
+
+	/* a slot that is not free after all is never written over */
+	NEW(); batt("", 1, 0x21, false); put_srm(9); put_byte(g_slot, 7);
+	CHECK(!batt(g_slot, 0, 0, false) && said("save_newer_kept") && get_byte(g_slot) == 7, "newer: a taken slot is left alone");
+
+	/* a state made in the game, with a save not yet on the card: they agree */
+	NEW(); diatom_save_init(&g_core, g_dir, "g.nds"); memset(g_batt, 5, 64); memset(g_mem, 0x41, SZ);
+	CHECK(diatom_state_save(&g_core, g_state) && get_byte(g_srm) == 5, "newer: a state puts the save on the card with it");
+	diatom_save_shutdown();
+	CHECK(batt(g_slot, 0, 0, false) && mem_is(0x41), "newer: ...so a crash after it resumes");
+	/* the same, but saved in the game after it, then power lost */
+	CHECK(batt(g_slot, 6, 0, false) && !batt(g_slot, 0, 0, false) && said("save_newer"), "newer: saved after the state, no exit state: from the save");
+
+	/* the first .srm, after a state without one; and one that is gone */
+	NEW(); batt(g_slot, 0, 0x21, false);
+	CHECK(!exists(g_srm) && batt(g_slot, 0, 0, false), "newer: a game never saved: resumed");
+	put_srm(9);
+	CHECK(!batt(g_slot, 0, 0, false) && said("save_newer"), "newer: its first save from elsewhere: from the save");
+	NEW(); batt(g_slot, 1, 0x21, false); unlink(g_srm);
+	CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21), "newer: the save is gone: resumed");
+
+	/* states from before this, and games with no battery */
+	NEW(); put_srm(9); put_state(g_name, g_ver, SZ, 0x21);
+	CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21) && !g_proto[0], "newer: a state with no hash: resumed as before");
+	NEW(); g_batt_n = 0; batt(g_slot, 0, 0x21, false); put_srm(9);
+	CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21), "newer: not our .srm: resumed");
+
+	NEW(); unlink(g_srm); g_batt_n = 0;
+	g_core.get_memory_data = gd; g_core.get_memory_size = gs;
+}
+
 int main(void)
 {
 	snprintf(g_dir, sizeof g_dir, "/tmp/diatom-statecompat-%d", (int)getpid());
@@ -548,6 +640,7 @@ int main(void)
 	/* 8b. a refused state is kept beside the next save, and comes back. */
 	test_kept();
 	test_kept_size();
+	test_newer();
 
 	/* 9. rollback refused too: the game is reset rather than left broken. */
 	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x99); g_accept = false; g_size = SZ;
