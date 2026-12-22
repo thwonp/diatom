@@ -417,6 +417,7 @@ static unsigned g_n_locked, g_n_slip, g_n_free;
 static double   g_delay;                   /* ns after the refresh a frame starts: phase_* below */
 static double   g_ph_min, g_ph_typ;        /* least wait this window; the last window's */
 static double   g_ph_slack;                /* the wait aimed at */
+static double   g_ph_left;                 /* the least wait a frame was left out for, till it is short again */
 static bool     g_glass;                   /* the log says what the panel showed */
 static unsigned g_ph_n, g_ph_skip, g_ph_hold, g_ph_back, g_ph_strikes, g_ph_since, g_n_missed, g_n_drained;
 static bool     g_leave_out;               /* the next locked present is not made */
@@ -751,6 +752,7 @@ static void glass_begin(void)
 	g_delay = 0;
 	g_ph_typ = 0;
 	g_ph_slack = PHASE_SLACK;
+	g_ph_left = 0;
 	g_ph_n = g_n_missed = g_n_drained = g_ph_strikes = g_ph_since = 0;
 	g_leave_out = g_ahead = g_more = false;
 	g_ahead_quiet = g_long_win = g_long_prev = g_n_ahead = 0;
@@ -798,14 +800,20 @@ static void phase_note(double wait, double p)
 	if (g_ph_n < PHASE_WIN) return;
 	g_ph_n = 0;
 	g_ph_typ = g_ph_min;
-	if (g_ph_min > p + 0.5e6) {
+	if (g_ph_min <= p + 0.5e6) g_ph_left = 0;
+	/* Over a refresh: the queue is one frame too deep, and leaving one out makes it short. Or the frame is ready just
+	 * after a latch and waits for the next: then leaving one out changed nothing, and starting later is the cure
+	 * (Game Boy games on the One35 left one out every 0.65 s). */
+	if (g_ph_min > p + 0.5e6 && !(g_ph_left > 0 && fabs(g_ph_min - g_ph_left) < 0.5 * p)) {
 		what = "one frame left out";
+		g_ph_left = g_ph_min;
 		g_leave_out = true;
 		g_n_drained++;
 		g_ph_typ = 0;
 		g_ph_skip = 8;
 	} else if (!g_ph_hold && g_ph_strikes < PHASE_GIVE_UP && g_ph_min > g_ph_slack + 1.0e6) {
 		what = "start later";
+		if (g_ph_left > 0) g_ph_left -= fmin(g_ph_min - g_ph_slack, PHASE_STEP);   /* the same wait, less this */
 		phase_move(fmin(g_ph_min - g_ph_slack, PHASE_STEP), p);
 	}
 	if (what && g_glass)
