@@ -2956,8 +2956,10 @@ static int run_session_inner(const diatom_session *sn)
 	 * not a core wedged in retro_run. The launcher escalates a STOP that
 	 * goes unanswered for 2.5 s to SIGTERM, and a DS game's 7.7 MB state on
 	 * the Brick's card took 2.4 s alone - the TERM then ended the resident
-	 * after the game (TortOS plorpos-44vk). Older launchers ignore the line. */
-	if (stop) diatom_proto_send("STOPPING");
+	 * after the game (TortOS plorpos-44vk). Older launchers ignore the line.
+	 * Said after that TERM too: the launcher's KILL came 2.5 s later, into the
+	 * exit save, and it then started the game again (TortOS plorpos-d4g6). */
+	if (stop || g_terminate) diatom_proto_send("STOPPING");
 	diatom_env_core_log_flush();
 	log_guard_end();
 
