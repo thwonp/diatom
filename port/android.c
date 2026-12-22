@@ -521,6 +521,7 @@ static unsigned g_n_locked, g_n_slip, g_n_free;
 static double   g_delay;                   /* ns after the refresh a frame starts: phase_* below */
 static double   g_ph_min, g_ph_typ;        /* least wait this window; the last window's */
 static double   g_ph_slack;                /* the wait aimed at */
+static bool     g_glass;                   /* the log says what the panel showed */
 static unsigned g_ph_n, g_ph_skip, g_ph_hold, g_ph_back, g_n_missed;
 
 static void vs_get(double *period, double *ref)
@@ -579,6 +580,7 @@ void diatom_port_vsync_wait(void)
 	if (due <= now) {
 		g_n_slip++;
 		g_lk_miss++;
+		if (g_glass) printf("diatom: slip at frame %u: %.1f ms late\n", g_n_locked, (now - due) / 1e6);
 		due = ref + floor((now - ref) / p) * p;
 	} else {
 		struct timespec t = { (time_t)(due / 1e9), (long)fmod(due, 1e9) };
@@ -608,7 +610,9 @@ void diatom_port_vsync_wait(void)
  * begins each frame g_delay later, moved until the frame that waits least waits
  * g_ph_slack. One that misses its point - it waits most of a refresh longer,
  * or is never shown - moves the start back and makes the margin 2 ms wider for
- * this game, and nothing moves it forward again for 10 s, then 20 s and so on.
+ * this game, and nothing moves it forward again for 10 s, then 20 s. A game
+ * that misses PHASE_GIVE_UP times has frames too uneven for this (N64) and
+ * starts at the refresh from then on.
  *
  * Counting. With a file `diatom.glass` in TMPDIR as a game starts, the summary
  * says how many frames were shown and for how long. */
@@ -616,12 +620,13 @@ void diatom_port_vsync_wait(void)
 #define PHASE_SLACK_MAX 10.0e6
 #define PHASE_STEP  3.0e6
 #define PHASE_WIN   30
+#define PHASE_GIVE_UP 3
 static EGLBoolean (*p_nextFrameId)(EGLDisplay, EGLSurface, EGLuint64KHR *);
 static EGLBoolean (*p_timestamps)(EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *);
 #define GLASS_Q 32
 static struct { EGLuint64KHR id; uint64_t polled, swapped; bool locked; } g_gq[GLASS_Q];
 static unsigned g_gq_w, g_gq_r;
-static bool     g_ts, g_glass;
+static bool     g_ts;
 static uint64_t g_polled_ns;
 static int64_t  g_g_last;
 static unsigned g_g_shown, g_g_lost, g_g_up[6];
@@ -652,10 +657,10 @@ static void glass_begin(void)
 	g_ph_back = 600;
 }
 
-/* The start moved by `ns`, within one refresh. */
-static void phase_move(double ns, double p)
+/* The start moved by `ns`, never before the refresh. */
+static void phase_move(double ns)
 {
-	g_delay = fmod(g_delay + ns + p, p);
+	g_delay = fmax(g_delay + ns, 0);
 	g_ph_n = 0;
 	g_ph_typ = 0;
 	g_ph_skip = 8;                     /* frames already on their way say the old phase */
@@ -664,6 +669,7 @@ static void phase_move(double ns, double p)
 /* One locked frame's wait between its swap and its latch; < 0: never shown. */
 static void phase_note(double wait, double p)
 {
+	if (g_n_missed >= PHASE_GIVE_UP) return;
 	if (g_ph_skip) { g_ph_skip--; return; }
 	if (g_ph_hold) g_ph_hold--;
 	if (wait < 0 || (g_ph_typ > 0 && wait > g_ph_typ + 0.6 * p)) {
@@ -672,7 +678,7 @@ static void phase_note(double wait, double p)
 			printf("diatom: latch missed at frame %u: waited %.1f ms, usually %.1f; start was %.1f, margin %.0f ms\n",
 			       g_n_locked, wait / 1e6, g_ph_typ / 1e6, g_delay / 1e6, g_ph_slack / 1e6);
 		g_ph_slack = fmin(g_ph_slack + 2.0e6, PHASE_SLACK_MAX);
-		phase_move(-PHASE_STEP, p);
+		phase_move(g_n_missed >= PHASE_GIVE_UP ? -g_delay : -PHASE_STEP);
 		g_ph_hold = g_ph_back;
 		if (g_ph_back < 18000) g_ph_back *= 2;
 		return;
@@ -681,7 +687,7 @@ static void phase_note(double wait, double p)
 	if (g_ph_n < PHASE_WIN) return;
 	g_ph_n = 0;
 	g_ph_typ = g_ph_min;
-	if (!g_ph_hold && g_ph_min > g_ph_slack + 1.0e6) phase_move(fmin(g_ph_min - g_ph_slack, PHASE_STEP), p);
+	if (!g_ph_hold && g_ph_min > g_ph_slack + 1.0e6) phase_move(fmin(g_ph_min - g_ph_slack, PHASE_STEP));
 }
 
 static void glass_before_swap(void)
