@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -102,6 +103,25 @@ static void logf_(diatom_log_level lvl, const char *fmt, ...)
 	diatom_port_log(lvl, buf);
 }
 
+#if defined(PLATFORM_ANDROID)
+/* SAVING, to the end of its block: a save is on its way out, and the launcher
+ * waits for this lock before it ends the process. Shared, so holds overlap. */
+static int saving_on(void)
+{
+	char p[1024];
+	int  fd;
+
+	snprintf(p, sizeof p, "%s/saving", getenv("TMPDIR") ? getenv("TMPDIR") : ".");
+	fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (fd >= 0) flock(fd, LOCK_SH);
+	return fd;
+}
+static void saving_off(int *fd) { if (*fd >= 0) close(*fd); }
+#define SAVING __attribute__((cleanup(saving_off))) int saving = saving_on()
+#else
+#define SAVING (void)0
+#endif
+
 /* write, fsync, rename, sync. The rename is what makes it atomic: a power cut
  * can lose the new save but can never corrupt the old one. fsync measured free
  * on this filesystem, so there is no argument for skipping it. The sync is for
@@ -114,6 +134,7 @@ static void logf_(diatom_log_level lvl, const char *fmt, ...)
  * card, on the writer thread for SRAM, so never in a frame. */
 static bool write_atomic(const char *path, const void *data, size_t n)
 {
+	SAVING;
 	char tmp[1088];
 	int  fd;
 
@@ -459,6 +480,7 @@ void diatom_state_wait(void)
 
 bool diatom_state_save_lazy(diatom_core *c, const char *path)
 {
+	SAVING;
 	uint8_t *buf;
 	size_t   total, payload;
 
@@ -478,6 +500,7 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 
 bool diatom_state_save(diatom_core *c, const char *path)
 {
+	SAVING;
 	uint8_t *buf;
 	size_t   total, payload;
 	bool     ok;
