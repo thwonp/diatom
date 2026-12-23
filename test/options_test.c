@@ -121,6 +121,40 @@ int main(void)
 		diatom_options_clear_pending();
 	}
 
+	/* A change is reported until the core has read it, and not after
+	 * (TortOS plorpos-lxzb.18): options sent before a launch are read inside
+	 * retro_load_game, and mGBA answers a report by repainting the game. */
+	{
+		static const struct retro_variable vars[] = {
+			{ "read_opt", "Read at load; a|b|c" }, { "late_opt", "Read when told; a|b" }, { NULL, NULL },
+		};
+
+		diatom_options_bind(&owners[4]);
+		diatom_options_define_vars(vars);
+		CHECK(!diatom_options_take_update(), "a first declaration is no change");
+
+		diatom_options_set("read_opt", "b");        /* the next game's, before RUN */
+		diatom_options_define_vars(vars);           /* the core declares again for it */
+		CHECK(!strcmp(diatom_options_get("read_opt"), "b"), "the load reads the new value");
+		diatom_options_define_vars(vars);           /* and some declare once more */
+		CHECK(!diatom_options_take_update(), "a change the core read at load is not reported");
+
+		diatom_options_set("read_opt", "c");
+		diatom_options_set("late_opt", "b");
+		diatom_options_define_vars(vars);
+		diatom_options_get("read_opt");
+		CHECK(diatom_options_take_update(), "one it did not read is still reported");
+		diatom_options_define_vars(vars);
+		CHECK(!diatom_options_take_update(), "and once only");
+		diatom_options_clear_pending();
+
+		diatom_options_set("read_opt", "a");        /* from the menu, the game running */
+		CHECK(diatom_options_take_update(), "a change during play is reported");
+		diatom_options_set("read_opt", "a");
+		CHECK(!diatom_options_take_update(), "the same value again is no change");
+		diatom_options_clear_pending();
+	}
+
 	if (failures) { printf("%d check(s) failed\n", failures); return 1; }
 	printf("  ok   %d cores, %d tables\n", DIATOM_MAX_RESIDENT, DIATOM_MAX_RESIDENT);
 	return 0;
