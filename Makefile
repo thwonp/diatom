@@ -493,9 +493,10 @@ $(BUILD)/statecompat-test: test/statecompat_test.c src/save.c src/diatom.h $(LZ4
 check-rtc: $(BUILD)/rtc-test
 	@./$(BUILD)/rtc-test
 
-$(BUILD)/rtc-test: test/rtc_test.c src/rtcfile.h
+$(BUILD)/rtc-test: test/rtc_test.c src/rtcfile.h src/save.c src/diatom.h $(LZ4_DIR)/lz4.c
 	@mkdir -p $(BUILD)
-	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) -fno-sanitize-recover=all -o $@ test/rtc_test.c
+	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/rtc_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-rtc
 
 check-options: $(BUILD)/options-test

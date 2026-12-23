@@ -1,9 +1,89 @@
 /* SPDX-License-Identifier: MIT */
-/* The .rtc conversions (src/rtcfile.h, TortOS plorpos-dntd). */
+/* The .rtc conversions and the stand-in for a clock dated ahead (src/rtcfile.h and save.c,
+ * TortOS plorpos-dntd and lxzb.35). */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
 
+#include "diatom.h"
 #include "rtcfile.h"
+
+/* What save.c wants from the rest of Diatom. */
+void diatom_port_log(diatom_log_level l, const char *m) { (void)l; (void)m; }
+void diatom_disk_close(diatom_core *c) { (void)c; }
+void diatom_cheevos_runtime_reset(void) {}
+void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
+
+static uint8_t g_clock[48]; /* the core's RETRO_MEMORY_RTC */
+static size_t  g_clock_n;
+static void  *c_data(unsigned id) { return id == RETRO_MEMORY_RTC ? g_clock : NULL; }
+static size_t c_size(unsigned id) { return id == RETRO_MEMORY_RTC ? g_clock_n : 0; }
+
+static void put(const char *path, uint64_t v)
+{
+	uint8_t b[8];
+	FILE   *f = fopen(path, "wb");
+
+	rtc_put_le(b, 8, v);
+	assert(f && fwrite(b, 1, 8, f) == 8 && !fclose(f));
+}
+
+static uint64_t get(const char *path)
+{
+	uint8_t b[8];
+	FILE   *f = fopen(path, "rb");
+
+	assert(f && fread(b, 1, 8, f) == 8 && !fclose(f));
+	return rtc_le(b, 8);
+}
+
+/* save.c over a fake core: what reaches the card. */
+static void card(void)
+{
+	char        dir[] = "/tmp/diatom-rtc.XXXXXX", rtc[128], kept[160];
+	diatom_core c = {.get_memory_data = c_data, .get_memory_size = c_size};
+	const uint64_t later = (uint64_t)time(NULL) + 86400, set = 1000;
+
+	assert(mkdtemp(dir));
+	snprintf(rtc, sizeof rtc, "%s/g.rtc", dir);
+	snprintf(kept, sizeof kept, "%s.ahead.%llu", rtc, (unsigned long long)later);
+	put(rtc, later);
+
+	/* Gambatte: stood in for while it runs, the file untouched. */
+	g_clock_n = 8;
+	assert(diatom_save_init(&c, dir, "g.gbc"));
+	diatom_save_rtc_hold();
+	assert(rtc_le(g_clock, 8) <= (uint64_t)time(NULL));
+	diatom_save_now(); /* a flush while it runs never writes the stand-in */
+	diatom_save_rtc_release();
+	diatom_save_tick();
+	diatom_save_shutdown();
+	assert(get(rtc) == later && access(kept, F_OK) != 0);
+
+	/* mGBA's core on the same file: nothing written. */
+	g_clock_n = 48;
+	assert(diatom_save_init(&c, dir, "g.gbc"));
+	rtc_put_le(g_clock, 4, 30);
+	diatom_save_tick();
+	diatom_save_shutdown();
+	assert(get(rtc) == later);
+
+	/* The game sets its clock: written, and the one that was ahead is kept. */
+	g_clock_n = 8;
+	assert(diatom_save_init(&c, dir, "g.gbc"));
+	diatom_save_rtc_hold();
+	rtc_put_le(g_clock, 8, set);
+	diatom_save_rtc_release();
+	diatom_save_tick();
+	diatom_save_shutdown();
+	assert(get(rtc) == set && get(kept) == later);
+
+	unlink(rtc);
+	unlink(kept);
+	rmdir(dir);
+}
 
 #define NOW   1800000000ll
 #define VALUE (5ll * 86400 + 13 * 3600 + 7 * 60 + 9)   /* day 5, 13:07:09 */
@@ -95,6 +175,8 @@ int main(void)
 		rtc_hold(&s, f, 48, NOW);
 		assert(!s.held && !memcmp(f, back, 48));
 	}
+
+	card();
 
 	puts("rtc: ok");
 	return 0;
