@@ -596,6 +596,26 @@ bool gkdgl_read_frame(int w, int h, uint8_t *rgba)
 	return ok;
 }
 
+#if defined(PLATFORM_ANDROID)
+bool gkdgl_frame_black(int w, int h)
+{
+	uint8_t row[4 * 2048];
+	bool black = true;
+	int y, i;
+
+	if (!g_src_fbo || w != g_src_w || h != g_src_h || w > 2048) return false;
+	p_glBindFramebuffer(GL_FRAMEBUFFER, g_src_fbo);
+	p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	for (y = h / 32; black && y < h; y += h / 16 + 1) {
+		memset(row, 255, sizeof row);   /* a failed read is not black */
+		p_glReadPixels(0, y, w, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
+		for (i = 0; black && i < w * 4; i++) black = (i & 3) == 3 || row[i] < 16;
+	}
+	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	return black;
+}
+#endif
+
 /* An offscreen target of w x h for this pass, made or remade as needed. */
 static bool ensure_target(pass *ps, int w, int h)
 {

@@ -48,6 +48,9 @@ bool gkdgl_hw_up(int w, int h, bool depth, bool stencil, unsigned *fbo);
 void gkdgl_hw_down(void);
 /* That frame back as w x h R,G,B,A, top row first (plorpos-0spp.1.2). */
 bool gkdgl_read_frame(int w, int h, uint8_t *rgba);
+/* Whether that frame is black, by 16 of its rows: cheap, but it waits for the GPU.
+ * Android only. */
+bool gkdgl_frame_black(int w, int h);
 
 /* The frame, as the core left it. */
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt);

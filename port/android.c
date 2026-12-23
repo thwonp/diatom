@@ -570,6 +570,8 @@ void diatom_port_hw_frame(int w, int h, bool bottom_left)
 
 bool diatom_port_hw_read(uint8_t *rgba, int w, int h) { return g_hw_on && gkdgl_read_frame(w, h, rgba); }
 
+bool diatom_android_hw_black(int w, int h) { return g_hw_on && gkdgl_frame_black(w, h); }
+
 /* ---------- pacing -------------------------------------------------------- */
 
 /* The loop keeps the panel's clock when the core's rate is within this of a

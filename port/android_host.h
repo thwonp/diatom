@@ -14,6 +14,8 @@ void diatom_android_wake_fd(int fd);
 bool diatom_android_take_background(void);
 /* True once when the surface's size changed; the caps hold the new one. */
 bool diatom_android_take_resize(void);
+/* A HW core's last frame (w x h) is black; false with no such frame. */
+bool diatom_android_hw_black(int w, int h);
 /* The picture is the DS's bottom screen alone: a finger on it is the stylus. */
 void diatom_android_ds_bottom(bool on);
 bool diatom_android_fresh_after(void);   /* the game that ended wants a new process after it */
