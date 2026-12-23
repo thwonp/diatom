@@ -722,6 +722,7 @@ void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
 	g_ds_bot = bottom;
 	g_ds_cover = cover;
 }
+bool diatom_port_finger(void) { return g_fin.down; }
 void diatom_port_touch_core(bool on) { g_touch_core = on; }
 /* A pinch over the game is the launcher's switcher, so its first finger waits
  * for a second: on the RG DS always, on the Rotate not in a DS game (TortOS

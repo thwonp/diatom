@@ -265,6 +265,9 @@ bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big);
  * bottom screen, in the whole frame's -0x7fff..0x7fff (top half is screen 1,
  * bottom half screen 2). True while pressed. A port with no panel: false. */
 bool diatom_port_pointer(int16_t *x, int16_t *y);
+/* Optional: a finger is on the game's panel; it then wins over Stylus Mode's
+ * cursor (stylus.h). A port without one: false. */
+bool diatom_port_finger(void);
 /* Optional: a DS picture that is not a split (one screen alone, or both in one
  * frame) and where its bottom screen is on the panel: `bottom` (w 0: not
  * shown), less `cover`, drawn over it. ds false: any other picture. */

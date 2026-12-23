@@ -3190,6 +3190,7 @@ static void ts_read(void)
 	finger_frame(&g_fin, diatom_port_now_us());
 }
 
+bool diatom_port_finger(void) { return g_fin.down; }
 /* Not in a DS game (TortOS gesture_read), a pinch is the launcher's: the first
  * finger waits for a second. */
 void diatom_port_core_name(const char *name) { g_fin.hold = name && !strcmp(name, "PokeDaisy"); }
