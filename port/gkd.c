@@ -2111,7 +2111,15 @@ void diatom_port_level_invalidate(void)
 		pad_resync();
 	}
 	g_switcher = false;
-	/* And the finger: it lifted while the launcher had the screen, unseen. */
+	g_fingers = 0;
+#endif
+#if defined(DIATOM_PORT_ROTATE) || defined(DIATOM_PORT_RGDS)
+	/* And touches: one that began while the launcher had the screen is not
+	 * the game's, still down or not (TortOS plorpos-erep). A pump that finds
+	 * events already read hands those on and leaves the socket unread, so one
+	 * is not enough. */
+	for (int i = 0; i < 4; i++) SDL_PumpEvents();
+	SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
 	finger_reset(&g_fin, 0);
 #endif
 	/* And no hold repeats on from before: one held into the menu would

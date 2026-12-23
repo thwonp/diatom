@@ -2780,6 +2780,7 @@ static void debug_event(const char *what, int a, int b)
 
 #ifdef DIATOM_PORT_ZERO40
 static void ts_read(void);   /* the touch panel, below with the pointer */
+static void ts_forget(void);
 #endif
 
 void diatom_port_input_poll(void)
@@ -2933,6 +2934,9 @@ void diatom_port_level_invalidate(void)
 	 * would step on after Continue (plorpos-gkd.50.26's bug, in the
 	 * launcher); a new press starts a new hold. */
 	memset(g_level_next_us, 0, sizeof g_level_next_us);
+#ifdef DIATOM_PORT_ZERO40
+	ts_forget();
+#endif
 }
 
 /* `*count` is positions, not a maximum index, so it is one MORE than the
@@ -3188,6 +3192,17 @@ static void ts_read(void)
 		} else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) ts_sync();
 	}
 	finger_frame(&g_fin, diatom_port_now_us());
+}
+
+/* The launcher had the screen: what it left in the queue goes, and a finger
+ * still down from then is not the game's (TortOS plorpos-erep). */
+static void ts_forget(void)
+{
+	struct input_event ev[32];
+
+	if (g_ts_fd < 0) return;
+	while (read(g_ts_fd, ev, sizeof ev) > 0) { }
+	ts_sync();
 }
 
 bool diatom_port_finger(void) { return g_fin.down; }
