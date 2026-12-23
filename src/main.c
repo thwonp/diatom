@@ -1119,11 +1119,14 @@ static bool g_ff_quieted_us;
 /* Every load the player asks for while a game runs: the Quick Load hotkey and
  * the launcher's LOAD. Rewind does not step back past a load that worked; a
  * refused one leaves the machine, and so the history, as it was. */
+static bool g_load_unshown;   /* a load worked and no frame has run since */
+
 static bool load_state(const char *path)
 {
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
 	if (!diatom_state_load(g_core, path)) return false;
 	diatom_rewind_clear();
+	g_load_unshown = true;
 	return true;
 }
 
@@ -2406,8 +2409,11 @@ static int run_session_inner(const diatom_session *sn)
 			 * hold here, not to be called again - skipping run() keeps
 			 * g_frame exactly as it was instead of quietly resuming forward
 			 * play the player never un-paused. */
-			if (diatom_rewind_step_back(g_core))
+			/* A load made while rewinding emptied the ring: one frame
+			 * all the same, or the picture from before it stays up. */
+			if (diatom_rewind_step_back(g_core) || g_load_unshown)
 				core_run();   /* renders the frame the restore left us at */
+			g_load_unshown = false;
 		} else {
 			/* Locked, an iteration that slipped a vsync took two panel periods and made one frame of audio against two of
 			 * consumption; nothing else puts it back, and the queue empties while the player scrolls. Run the core one
@@ -2445,6 +2451,7 @@ static int run_session_inner(const diatom_session *sn)
 			}
 #endif
 			core_run();   /* renders forward play */
+			g_load_unshown = false;
 			if (!vlock) diatom_rewind_capture(g_core);   /* locked: after present, in the panel's slack (below) */
 			diatom_disk_tick(g_core);   /* a swapped disc's tray closes */
 		}
