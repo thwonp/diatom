@@ -709,6 +709,9 @@ static diatom_rect g_split_top, g_split_bot;
 #if defined(DIATOM_PORT_ROTATE) || defined(DIATOM_PORT_RGDS)
 /* The finger on the game's panel (finger.h), the libretro pointer. */
 static finger g_fin;
+#if defined(DIATOM_PORT_ROTATE)
+static int    g_fingers;           /* on the glass while no game reads it (touch_event) */
+#endif
 /* A DS picture that is no split, and its bottom screen (diatom_port_ds_touch). */
 static bool        g_ds;
 static diatom_rect g_ds_bot, g_ds_cover;
@@ -721,6 +724,12 @@ void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
 	g_ds = ds;
 	g_ds_bot = bottom;
 	g_ds_cover = cover;
+	/* The picture moved under the finger, and a layout without a bottom screen
+	 * may never hear it lift: it is nobody's until it does (TortOS plorpos-vnkw.1). */
+	finger_reset(&g_fin, 0);
+#if defined(DIATOM_PORT_ROTATE)
+	g_fingers = 0;
+#endif
 }
 bool diatom_port_finger(void) { return g_fin.down; }
 void diatom_port_touch_core(bool on) { g_touch_core = on; }
@@ -1406,7 +1415,6 @@ static void keys_read(void)
  * reached. */
 #define TOUCH_HOLD_MS 600
 #define TOUCH_STILL   0.08f   /* of the surface: farther is not a hold */
-static int      g_fingers;
 static float    g_tx0, g_ty0, g_tx, g_ty;
 static uint64_t g_t0_us;
 static bool     g_touch_spent;
