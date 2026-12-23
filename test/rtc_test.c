@@ -42,10 +42,12 @@ static uint64_t get(const char *path)
 /* save.c over a fake core: what reaches the card. */
 static void card(void)
 {
-	char        dir[] = "/tmp/diatom-rtc.XXXXXX", rtc[128], kept[160];
+	const char *tmp = getenv("TMPDIR");
+	char        dir[256], rtc[300], kept[340];
 	diatom_core c = {.get_memory_data = c_data, .get_memory_size = c_size};
 	const uint64_t later = (uint64_t)time(NULL) + 86400, set = 1000;
 
+	snprintf(dir, sizeof dir, "%s/diatom-rtc.XXXXXX", tmp ? tmp : "/tmp");
 	assert(mkdtemp(dir));
 	snprintf(rtc, sizeof rtc, "%s/g.rtc", dir);
 	snprintf(kept, sizeof kept, "%s.ahead.%llu", rtc, (unsigned long long)later);
@@ -161,6 +163,26 @@ int main(void)
 		rtc_put_le(g, (int)n, NOW - 7200); /* the game set its clock: that stays */
 		rtc_release(&s, g, n);
 		assert(rtc_le(g, (int)n) == NOW - 7200);
+	}
+
+	/* A base before 1970 (set on an undated console) is not ahead: the core counts from it
+	 * rightly, then and on the right date. 8 bytes, 4 bytes, and mGBA's file from that console. */
+	{
+		struct rtc_standin s = {0};
+
+		rtc_put_le(g, 8, (uint64_t)-46800ll);
+		assert(!rtc_ahead(g, 8, 300) && !rtc_ahead(g, 8, NOW));
+		rtc_hold(&s, g, 8, NOW);
+		assert(!s.held && (int64_t)rtc_le(g, 8) == -46800);
+		assert(rtc_convert(g, 4, back, 8, NOW) && (int64_t)rtc_le(back, 8) == -46800);
+		assert(!rtc_ahead(g, 4, NOW));
+		assert(rtc_convert(g, 4, out, 48, NOW));
+		assert(rtc_le(out + 32, 4) == (uint64_t)((NOW + 46800 - 1) % (511 * 86400) + 1) / 86400 % 256);
+
+		regs(f, 300); /* saved minutes after 1970, the clock reading five days */
+		assert(base_of(f, 48) == 300 - VALUE);
+		rtc_put_le(g, 8, (uint64_t)base_of(f, 48));
+		assert(!rtc_ahead(g, 8, 600) && !rtc_ahead(g, 8, NOW));
 	}
 
 	/* A normal clock and mGBA's registers are never touched. */

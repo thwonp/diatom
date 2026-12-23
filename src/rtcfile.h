@@ -31,10 +31,18 @@ static inline void rtc_put_le(uint8_t *p, int n, uint64_t v)
 	for (int i = 0; i < n; i++, v >>= 8) p[i] = (uint8_t)v;
 }
 
-/* Is this Gambatte's clock with a base after `now`? */
+/* A base in `n` bytes as Gambatte's 8. A 4-byte time_t is signed: before 1970 (a clock set on an
+ * undated console) its top bit is set. */
+static inline uint64_t rtc_base(const uint8_t *p, int n)
+{
+	return n == 4 ? (uint64_t)(int32_t)rtc_le(p, 4) : rtc_le(p, n);
+}
+
+/* Is this Gambatte's clock with a base after `now`? By what the core would have to count off: a base
+ * before 1970 is a huge number unsigned, but now - base comes out right, and it is left alone. */
 static inline bool rtc_ahead(const uint8_t *clock, size_t n, int64_t now)
 {
-	return (n == 4 || n == 8) && rtc_le(clock, (int)n) > (uint64_t)now;
+	return (n == 4 || n == 8) && (uint64_t)now - rtc_base(clock, (int)n) > 1ull << 40;
 }
 
 struct rtc_standin {
@@ -71,7 +79,11 @@ static inline bool rtc_convert(const uint8_t *in, size_t n, uint8_t *out, size_t
 		memcpy(out, in, n);
 		return true;
 	}
-	if ((in_base && to_base) || (in_regs && to_regs)) {
+	if (in_base && to_base) {
+		rtc_put_le(out, (int)want, rtc_base(in, (int)n));
+		return true;
+	}
+	if (in_regs && to_regs) {
 		memset(out, 0, want);
 		memcpy(out, in, n < want ? n : want);
 		return true;
@@ -91,7 +103,7 @@ static inline bool rtc_convert(const uint8_t *in, size_t n, uint8_t *out, size_t
 		return true;
 	}
 	if (in_base && to_regs) {
-		const int64_t base = (int64_t)rtc_le(in, (int)n);
+		const int64_t base = (int64_t)rtc_base(in, (int)n);
 		int64_t       t    = now > base ? now - base : 0;
 		uint32_t      r[5];
 		unsigned      carry = 0;
