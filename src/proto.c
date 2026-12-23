@@ -58,6 +58,15 @@ static void log_(diatom_log_level lvl, const char *fmt, ...)
 	diatom_port_log(lvl, buf);
 }
 
+/* The launcher's connect() has no limit of its own. While a core hangs nobody
+ * accepts, and a launcher that gave up keeps its place: at 1, the third
+ * connection blocks, and the app reopened twice stays black. */
+#if defined(PLATFORM_ANDROID)
+#define BACKLOG 16
+#else
+#define BACKLOG 1
+#endif
+
 bool diatom_proto_listen(const char *path)
 {
 	struct sockaddr_un addr;
@@ -83,7 +92,7 @@ bool diatom_proto_listen(const char *path)
 	snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
 
 	if (bind(g_listen, (struct sockaddr *)&addr, sizeof addr) != 0 ||
-	    listen(g_listen, 1) != 0) {
+	    listen(g_listen, BACKLOG) != 0) {
 		log_(DIATOM_LOG_ERROR, "proto: bind/listen %s: %s", path, strerror(errno));
 		close(g_listen);
 		g_listen = -1;
