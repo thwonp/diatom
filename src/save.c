@@ -32,6 +32,7 @@
 #include "diatom.h"
 #include "lz4.h"
 #include "replace.h"
+#include "rtcfile.h"
 
 /* What a hard power cut or a crash can cost, at most. Was 1 s, which games
  * that use battery RAM as work RAM (Final Fantasy, Kirby's Adventure) turned
@@ -79,7 +80,8 @@ static size_t      g_sram_size;
 /* RETRO_MEMORY_RTC (Gambatte's: the time the cartridge's clock counts from, 8 bytes): kept beside the
  * save as <name>.rtc, read at load and written when it changes - synchronously, it is a few bytes and
  * changes only when the game sets its clock. Without it a Game Boy clock restarted from zero at every
- * launch, which Pokemon Gold, Silver and Crystal take for a reset clock (plorpos-f1p.77). */
+ * launch, which Pokemon Gold, Silver and Crystal take for a reset clock (plorpos-f1p.77).
+ * mGBA's and arqGB's is 48 bytes; a file in the other layout is converted as it is read (rtcfile.h). */
 static uint8_t    *g_rtc;
 static size_t      g_rtc_size;
 static char        g_rtc_path[1024];
@@ -184,6 +186,36 @@ static void stem(const char *path, char *out, size_t n)
 	snprintf(out, n, "%.*s", dot ? (int)(dot - base) : (int)strlen(base), base);
 }
 
+/* The file into the core's clock. A converted one stays as it is on the card until the game changes
+ * its clock. One that is no clock for this core is renamed to <name>.rtc.kept, never passed on and
+ * never written over; if it cannot be, nothing is written this session. */
+static void rtc_load(void)
+{
+	uint8_t in[65];
+	char    kept[1040];
+	size_t  n;
+	FILE   *f = fopen(g_rtc_path, "rb");
+
+	if (f) {
+		n = fread(in, 1, sizeof in, f);
+		fclose(f);
+		if (n && rtc_convert(in, n, g_rtc, g_rtc_size, (int64_t)time(NULL))) {
+			g_rtc_dirty = false;
+			if (n != g_rtc_size)
+				logf_(DIATOM_LOG_INFO, "save: converted %s, %zu bytes, to %zu",
+				      g_rtc_path, n, g_rtc_size);
+		} else if (n) {
+			snprintf(kept, sizeof kept, "%s.kept", g_rtc_path);
+			logf_(DIATOM_LOG_WARN, "save: %s is not a clock for this core; kept as %s", g_rtc_path, kept);
+			if (replace_file_sync(g_rtc_path, kept) != 0) {
+				g_rtc_size = 0;
+				return;
+			}
+		}
+	}
+	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+}
+
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path)
 {
 	char  name[512];
@@ -206,11 +238,7 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
 		g_rtc_dirty = true;
-		if ((f = fopen(g_rtc_path, "rb"))) {
-			if (fread(g_rtc, 1, g_rtc_size, f) == g_rtc_size) g_rtc_dirty = false;
-			fclose(f);
-		}
-		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+		rtc_load();
 	}
 
 	/* Measured: SRAM size is per GAME, not per system. Probotector reports 0,

@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-options check-statecompat
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-options check-statecompat check-rtc
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -487,6 +487,15 @@ $(BUILD)/statecompat-test: test/statecompat_test.c src/save.c src/diatom.h $(LZ4
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/statecompat_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-statecompat
+
+# A .rtc in another Game Boy core's layout is converted (TortOS plorpos-dntd). Host compiler.
+check-rtc: $(BUILD)/rtc-test
+	@./$(BUILD)/rtc-test
+
+$(BUILD)/rtc-test: test/rtc_test.c src/rtcfile.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) -fno-sanitize-recover=all -o $@ test/rtc_test.c
+.PHONY: check-rtc
 
 check-options: $(BUILD)/options-test
 	@./$(BUILD)/options-test
