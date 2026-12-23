@@ -729,7 +729,11 @@ void diatom_port_touch_core(bool on) { g_touch_core = on; }
  * gesture_read). Only a core that reads the whole picture has both. */
 void diatom_port_core_name(const char *name)
 {
+#if defined(DIATOM_PORT_RGDS)
+	g_fin.hold = name && !strncmp(name, "PokeDaisy", 9);
+#else
 	g_fin.hold = name && !strcmp(name, "PokeDaisy");
+#endif
 }
 
 /* An event of a panel w x h, in its pixels; `edges`: it has the launcher's

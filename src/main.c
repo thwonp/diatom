@@ -2090,7 +2090,7 @@ static int run_session_inner(const diatom_session *sn)
 	/* The vsync lock is on by default for PokeDaisy (its frames beat against the panel worst; plorpos-rk0.9). */
 	diatom_port_vsync_default(g_geom_follow);
 	diatom_port_core_name(si.library_name);
-	diatom_port_touch_core(g_geom_follow);
+	diatom_port_touch_core(si.library_name && !strncmp(si.library_name, "PokeDaisy", 9));   /* the DS core too */
 
 	/* Most cores declare their options during core open, but not all: some
 	 * wait until content is loaded, because what they offer depends on the
