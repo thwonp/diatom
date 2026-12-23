@@ -1114,6 +1114,17 @@ static uint64_t g_ff_shown_us;   /* when the last shown fast-forward frame finis
  * choice across a speed change. */
 static bool g_ff_quieted_us;
 
+/* Every load the player asks for while a game runs: the Quick Load hotkey and
+ * the launcher's LOAD. Rewind does not step back past a load that worked; a
+ * refused one leaves the machine, and so the history, as it was. */
+static bool load_state(const char *path)
+{
+	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
+	if (!diatom_state_load(g_core, path)) return false;
+	diatom_rewind_clear();
+	return true;
+}
+
 /* Idleness, for the launcher's auto-off.
  *
  * Reported rather than acted on: Diatom does not decide that a device should
@@ -1252,8 +1263,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			                  m.path);
 			break;
 		case DIATOM_MSG_LOAD:
-			g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-			diatom_proto_send(diatom_state_load(g_core, m.path)
+			diatom_proto_send(load_state(m.path)
 			                  ? "LOADED\tpath=%s" : "ERROR\tcode=state_rejected\tmsg=%s",
 			                  m.path);
 			break;
@@ -1440,8 +1450,7 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 			break;
 		case HK_LOADSTATE:
 			if ((pressed & bit) && sn->state_exit) {
-				g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-				diatom_state_load(g_core, sn->state_exit);
+				load_state(sn->state_exit);
 			}
 			break;
 		case HK_SCREENSHOT:
@@ -2609,8 +2618,7 @@ static int run_session_inner(const diatom_session *sn)
 				break;
 			}
 			case DIATOM_MSG_LOAD:
-				g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-				diatom_proto_send(diatom_state_load(g_core, m.path)
+				diatom_proto_send(load_state(m.path)
 				                  ? "LOADED\tpath=%s"
 				                  : "ERROR\tcode=state_rejected\tmsg=%s", m.path);
 				break;

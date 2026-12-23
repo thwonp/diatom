@@ -311,6 +311,28 @@ static void test_shutdown_in_flight(void)
 	CHECK(rewind_all(down(4, 1, 0), 4) == 4, "steps");
 }
 
+static void test_clear(void)
+{
+	puts("cleared (a state load): nothing from before, then builds up again");
+	start();
+	play(1, 30, 0, true);
+	diatom_rewind_clear();
+	CHECK(diatom_rewind_depth() == 0, "depth %zu", diatom_rewind_depth());
+	CHECK(!diatom_rewind_step_back(&g_core), "stepped back across a clear");
+	CHECK(diatom_rewind_every() == 1, "the speed changed: %u", diatom_rewind_every());
+	play(101, 110, 1, true);
+	CHECK(rewind_all(down(109, 101, 1), 9) == 9, "steps");
+
+	/* Mid-rewind, with captures still queued or compressing. */
+	play(200, 230, 0, false);
+	diatom_rewind_step_back(&g_core);
+	diatom_rewind_clear();
+	play(231, 260, 0, false);
+	diatom_rewind_clear();
+	play(301, 305, 1, true);
+	CHECK(rewind_all(down(304, 301, 1), 4) == 4, "steps");
+}
+
 int main(void)
 {
 	test_sequence();
@@ -320,6 +342,7 @@ int main(void)
 	test_drops();
 	test_size_change();
 	test_resume_after_rewind();
+	test_clear();
 	test_rewind_mid_flight();
 	test_commit_after_rewind_starts();
 	test_off();
