@@ -61,6 +61,7 @@ static char        g_run_save[1024];
 
 typedef struct diatom_session {
 	const char   *core, *rom, *shot, *state_load, *state_exit;
+	const char   *older;      /* a free slot for state_load if the save is newer; NULL = load it regardless */
 	const char   *preview;    /* BMP of the frame, written on pause and exit */
 	const char   *exit_preview; /* state_exit's picture: a save hotkey writes it too (TortOS plorpos-rgds.43) */
 	const char   *shots;      /* the screenshot hotkey's folder, plorpos-gkd.86.2 */
@@ -650,7 +651,7 @@ static void usage(void)
 		"usage: diatom --core <core.so> --rom <file> [--system <dir>] [--save <dir>]\n"
 		"              [--display <mode>] [--filter nearest|sharp]\n"
 		"              [--shader <spec>]   as SETDISPLAY shader=, ADR-0041\n"
-		"              [--load-state <file>] [--state-on-exit <file>]\n"
+		"              [--load-state <file> [--older-state <free slot>]] [--state-on-exit <file>]\n"
 		"              [--firmware <name>]  required in --system, checked first\n"
 		"              [--disc <n>]         multi-disc content: start on image n (0-based)\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
@@ -2155,7 +2156,8 @@ static int run_session_inner(const diatom_session *sn)
 	 * to load is not an error, it just means the game starts normally. That
 	 * fallback is what makes resume-by-default safe across a core update. */
 	diatom_save_init(g_core, g_policy.save_dir, sn->rom);
-	if (sn->state_load && !diatom_state_load(g_core, sn->state_load))
+	if (sn->state_load && !(sn->older ? diatom_state_resume(g_core, sn->state_load, sn->older)
+	                                  : diatom_state_load(g_core, sn->state_load)))
 		printf("diatom: no usable state at %s; starting the game normally\n",
 		       sn->state_load);
 
@@ -3169,7 +3171,7 @@ int main(int argc, char **argv)
 	 * the crop. nearest because sharp earned nothing visible at these factors
 	 * and is the only thing that has made this loop miss a frame. */
 	const char *display = "stretch", *filter = "nearest";
-	const char *state_load = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
+	const char *state_load = NULL, *older = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
 	const char *shots = NULL;
 	const char *preview_path = NULL, *cheevos_path = NULL;
 	const char *sock = getenv("DIATOM_SOCKET");
@@ -3190,6 +3192,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--filter") && i + 1 < argc) filter = argv[++i];
 		else if (!strcmp(argv[i], "--shader") && i + 1 < argc) shader = argv[++i];
 		else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) state_load = argv[++i];
+		else if (!strcmp(argv[i], "--older-state") && i + 1 < argc) older = argv[++i];
 		else if (!strcmp(argv[i], "--state-on-exit") && i + 1 < argc) state_exit = argv[++i];
 		else if (!strcmp(argv[i], "--preview-on-exit") && i + 1 < argc) preview_path = argv[++i];
 		else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots = argv[++i];
@@ -3358,6 +3361,7 @@ int main(int argc, char **argv)
 			 * fresh start, not an error, which is what makes it safe to
 			 * pass unconditionally. */
 			sn.state_load = m.resume[0]     ? m.resume     : NULL;
+			sn.older      = m.older;
 			sn.state_exit = m.exit_state[0] ? m.exit_state : NULL;
 			/* The save dir too, per game - the .srm and what a core is told
 			 * by GET_SAVE_DIRECTORY - so a launcher can keep each system's
@@ -3420,7 +3424,7 @@ int main(int argc, char **argv)
 		 * three times. */
 		diatom_session sn = {
 			.core = core_path, .rom = rom_path, .shot = shot_path,
-			.state_load = state_load, .state_exit = state_exit,
+			.state_load = state_load, .older = older, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
 			.cheevos = cheevos_path, .console = console, .disc = disc,
 			.limit = limit, .mode = start_mode, .filter = start_filter,

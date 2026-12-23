@@ -59,11 +59,18 @@ struct state_header {
 	char     magic[8];
 	uint32_t version;
 	uint32_t payload;
-	char     core_name[64];
+	char     core_name[48];
+	/* What the game's .srm held when the state was made (A SAVE NEWER THAN
+	 * THE RESUME POINT). The end of what was a 64-byte name, zeros in every
+	 * older state, so older and newer Diatoms read each other's files. */
+	char     srm_tag[4];
+	uint32_t srm_there;
+	uint8_t  srm_hash[8];
 	char     core_version[32];
 };
+_Static_assert(sizeof(struct state_header) == 112, "the header on the card");
 
-static char        g_sram_path[1024];
+static char        g_sram_path[1024];  /* "" when the .srm is not ours; stays after the shutdown, for the exit state */
 static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
 static uint8_t    *g_shadow;      /* what we last handed to the writer */
 static uint8_t    *g_staging;     /* the writer's private copy */
@@ -186,6 +193,7 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	 * going may put its state back, so it goes first. */
 	diatom_state_wait();
 	memset(g_refused, 0, sizeof g_refused);
+	g_sram_path[0] = '\0';
 
 	if (!c->get_memory_data || !c->get_memory_size || !rom_path) return true;
 
@@ -482,6 +490,76 @@ static void kept_swap(const char *path)
 	}
 }
 
+/* ============================================================================
+ * A SAVE NEWER THAN THE RESUME POINT (TortOS plorpos-lxzb.17).
+ * ============================================================================
+ *
+ * A state brings its own copy of the save memory. Resumed over a .srm that
+ * changed after it was made - synced from another device, copied in, or saved
+ * in the game before a power loss - it takes the player back, and the next
+ * in-game save writes over the newer one.
+ *
+ * So a state carries a hash of the .srm as it was on the card, and a resume
+ * whose .srm is a different one is not done: the game starts from the save.
+ * The state moves to the free slot the launcher named (RUN older=), or with
+ * none it is kept like a refused one. By content and not by time: a device's
+ * clock can be wrong. Only a resume asks; a slot the player picks just loads.
+ *
+ * Not checked: a state from before this, a .srm that is gone, and games whose
+ * core writes its own files, which Diatom does not know. */
+#define SRM_TAG "SRM1"
+
+/* FNV-1a, 64 bits, of the file on the card. False when there is none. */
+static bool srm_hash(uint8_t out[8])
+{
+	uint8_t  b[16384];
+	uint64_t h = 0xcbf29ce484222325ull;
+	size_t   n, i;
+	FILE    *f = fopen(g_sram_path, "rb");
+	bool     ok;
+
+	if (!f) return false;
+	while ((n = fread(b, 1, sizeof b, f)) > 0)
+		for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+	ok = !ferror(f);
+	fclose(f);
+	memcpy(out, &h, 8);
+	return ok;
+}
+
+static void srm_mark(struct state_header *h)
+{
+	if (!g_sram_path[0]) return;
+	memcpy(h->srm_tag, SRM_TAG, 4);
+	h->srm_there = srm_hash(h->srm_hash);
+}
+
+static bool srm_newer(const char *path)
+{
+	struct state_header h;
+	uint8_t now[8];
+	FILE   *f;
+	bool    ok;
+
+	if (!g_sram_path[0] || !(f = fopen(path, "rb"))) return false;
+	ok = fread(&h, 1, sizeof h, f) == sizeof h;
+	fclose(f);
+	if (!ok || memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
+	    memcmp(h.srm_tag, SRM_TAG, 4) != 0 || !srm_hash(now)) return false;
+	return !h.srm_there || memcmp(now, h.srm_hash, 8) != 0;
+}
+
+/* The state and its picture to a slot that is free; never over one that is not. */
+static bool older_move(const char *path, const char *slot)
+{
+	char b[1100], sb[1100];
+
+	if (!slot[0] || access(slot, F_OK) == 0 || replace_file_sync(path, slot) != 0) return false;
+	if (state_bmp(path, b, sizeof b) && state_bmp(slot, sb, sizeof sb) &&
+	    replace_file_sync(b, sb) != 0) unlink(sb);
+	return true;
+}
+
 /* The state to write, header and payload in one malloc'd buffer; NULL if the
  * core cannot serialise. *total is its size, *payload the core's part. */
 static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
@@ -496,6 +574,10 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	/* A tray still open from a disc pick would be in the state, and a game
 	 * resumed from it would wake to an open lid (plorpos-gkd.47.2). */
 	diatom_disk_close(c);
+
+	/* The save memory in the state is the .srm on the card, or the state would
+	 * look older than a save it already holds. Nothing to do on an exit. */
+	diatom_save_now();
 
 	/* Called immediately before every serialize, never cached. Measured: mGBA
 	 * moved 528448 to 462912 within 600 frames of Golden Sun while reporting
@@ -516,6 +598,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	         si.library_name ? si.library_name : "?");
 	snprintf(h.core_version, sizeof h.core_version, "%s",
 	         si.library_version ? si.library_version : "?");
+	srm_mark(&h);
 
 	if (!c->serialize(buf + sizeof h, n)) {
 		logf_(DIATOM_LOG_ERROR, "state: serialize failed");
@@ -1075,7 +1158,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	return ok ? LOAD_OK : LOAD_REFUSED;
 }
 
-bool diatom_state_load(diatom_core *c, const char *path)
+static bool state_load(diatom_core *c, const char *path, bool resume)
 {
 	char kept[1100];
 	bool tell = false, quiet = false, keep;
@@ -1085,7 +1168,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	diatom_state_wait();
 	r = state_load_file(c, path, &tell);
 	if (r != LOAD_OK && snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept &&
-	    access(kept, F_OK) == 0 && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
+	    access(kept, F_OK) == 0 && !(resume && srm_newer(kept)) && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
 		kept_swap(path);
 		logf_(DIATOM_LOG_INFO, "state: the kept one loaded, back as %s", path);
 		r = LOAD_OK;
@@ -1097,4 +1180,26 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	if (keep) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
 	else if (r != LOAD_OK && tell) compat_notice(path);
 	return r == LOAD_OK;
+}
+
+bool diatom_state_load(diatom_core *c, const char *path)
+{
+	return state_load(c, path, false);
+}
+
+bool diatom_state_resume(diatom_core *c, const char *path, const char *older)
+{
+	if (!path) return false;
+	diatom_state_wait();
+	if (!srm_newer(path)) return state_load(c, path, true);
+
+	if (older_move(path, older)) {
+		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, now %s", path, older);
+		diatom_proto_send("NOTICE\tcode=save_newer\tpath=%s", older);
+	} else {
+		refused_set(path, true);
+		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, not resumed", path);
+		diatom_proto_send("NOTICE\tcode=save_newer_kept\tpath=%s", path);
+	}
+	return false;
 }
