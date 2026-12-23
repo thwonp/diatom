@@ -22,7 +22,7 @@ device half, which is the one the memory thesis is about, is
 
     make && make stub && python3 test/conform.py
 """
-import hashlib, os, subprocess, sys, time
+import hashlib, os, subprocess, sys, tempfile, time
 
 ROOT   = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN    = f"{ROOT}/build/desktop/diatom"
@@ -73,17 +73,19 @@ if not (os.path.exists(BIN) and os.path.exists(CORE)):
 print(f"conform: {FRAMES} frames, stubcore, headless\n")
 
 # --- determinism -----------------------------------------------------------
+# Names of this run's own: two worktrees may run this at once.
+TMP = tempfile.TemporaryDirectory(prefix="diatom-conform-")
 shots = []
 peak = 0
 for i in range(3):
-    s = f"/tmp/diatom-conform-{i}.bmp"
+    s = f"{TMP.name}/{i}.bmp"
     rss, _ = run(BIN, FRAMES, s)
     peak = max(peak, rss)
     shots.append(digest(s))
 check("same frame count, same final frame", len(set(shots)) == 1, " ".join(shots))
 
 # --- sensitivity -----------------------------------------------------------
-other = f"/tmp/diatom-conform-plus1.bmp"
+other = f"{TMP.name}/plus1.bmp"
 run(BIN, FRAMES + 1, other)
 d = digest(other)
 check(f"{FRAMES} and {FRAMES+1} frames differ", d != shots[0], f"{shots[0]} vs {d}")

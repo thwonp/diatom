@@ -98,6 +98,7 @@ static diatom_core     *g_core;   /* resident, never unloaded - ADR-0006 */
  * as the compiler believes them. */
 static inline void core_run(void)
 {
+	diatom_save_rtc_hold();
 #if defined(__arm__) && defined(__ARM_PCS_VFP)
 	double vsave[8];
 	__asm__ volatile("vstmia %0, {d8-d15}" : : "r"(vsave) : "memory");
@@ -106,6 +107,7 @@ static inline void core_run(void)
 #else
 	g_core->run();
 #endif
+	diatom_save_rtc_release();
 }
 static diatom_policy    g_policy;
 
@@ -1134,6 +1136,20 @@ static uint64_t g_ff_shown_us;   /* when the last shown fast-forward frame finis
  * choice across a speed change. */
 static bool g_ff_quieted_us;
 
+/* Every load the player asks for while a game runs: the Quick Load hotkey and
+ * the launcher's LOAD. Rewind does not step back past a load that worked; a
+ * refused one leaves the machine, and so the history, as it was. */
+static bool g_load_unshown;   /* a load worked and no frame has run since */
+
+static bool load_state(const char *path)
+{
+	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
+	if (!diatom_state_load(g_core, path)) return false;
+	diatom_rewind_clear();
+	g_load_unshown = true;
+	return true;
+}
+
 /* Idleness, for the launcher's auto-off.
  *
  * Reported rather than acted on: Diatom does not decide that a device should
@@ -1272,8 +1288,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			                  m.path);
 			break;
 		case DIATOM_MSG_LOAD:
-			g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-			diatom_proto_send(diatom_state_load(g_core, m.path)
+			diatom_proto_send(load_state(m.path)
 			                  ? "LOADED\tpath=%s" : "ERROR\tcode=state_rejected\tmsg=%s",
 			                  m.path);
 			break;
@@ -1460,8 +1475,7 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 			break;
 		case HK_LOADSTATE:
 			if ((pressed & bit) && sn->state_exit) {
-				g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-				diatom_state_load(g_core, sn->state_exit);
+				load_state(sn->state_exit);
 			}
 			break;
 		case HK_SCREENSHOT:
@@ -2415,8 +2429,11 @@ static int run_session_inner(const diatom_session *sn)
 			 * hold here, not to be called again - skipping run() keeps
 			 * g_frame exactly as it was instead of quietly resuming forward
 			 * play the player never un-paused. */
-			if (diatom_rewind_step_back(g_core))
+			/* A load made while rewinding emptied the ring: one frame
+			 * all the same, or the picture from before it stays up. */
+			if (diatom_rewind_step_back(g_core) || g_load_unshown)
 				core_run();   /* renders the frame the restore left us at */
+			g_load_unshown = false;
 		} else {
 			/* Locked, an iteration that slipped a vsync took two panel periods and made one frame of audio against two of
 			 * consumption; nothing else puts it back, and the queue empties while the player scrolls. Run the core one
@@ -2454,6 +2471,7 @@ static int run_session_inner(const diatom_session *sn)
 			}
 #endif
 			core_run();   /* renders forward play */
+			g_load_unshown = false;
 			if (!vlock) diatom_rewind_capture(g_core);   /* locked: after present, in the panel's slack (below) */
 			diatom_disk_tick(g_core);   /* a swapped disc's tray closes */
 		}
@@ -2629,8 +2647,7 @@ static int run_session_inner(const diatom_session *sn)
 				break;
 			}
 			case DIATOM_MSG_LOAD:
-				g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-				diatom_proto_send(diatom_state_load(g_core, m.path)
+				diatom_proto_send(load_state(m.path)
 				                  ? "LOADED\tpath=%s"
 				                  : "ERROR\tcode=state_rejected\tmsg=%s", m.path);
 				break;
@@ -3156,12 +3173,30 @@ static long self_anon_kb(void)
 	return kb;
 }
 #endif
-/* A fresh process before the next game: the anon rule above (some ports), and
+/* A fresh process before the next game: the anon rule above (some ports), two
+ * cores' fault handlers stacked (fault_handlers_stacked, below), and
  * on every port after a game that held a hardware context - Flycastrophe, run
  * twice in one process, drew nothing the second time (no frame reached
  * diatom), and such a core leaves its GL threads and pools behind besides;
  * RetroArch reloads the core there too (TortOS plorpos-0spp.1.4). */
 static bool g_recycle;
+
+/* True once two different cores have put a SIGSEGV handler over ours: DSperate
+ * and PokeDaisy DS, two copies of one engine (TortOS plorpos-76yg). Each
+ * installs its handler once and passes on faults that are not its own, so when
+ * the first of the pair plays again its faults go through the second's handler
+ * first - which reads that core's last console, freed at unload. The second
+ * itself still played with its own handler on top, so a fresh process after it
+ * is soon enough, and a player who stays with one of them never pays for it. */
+static bool fault_handlers_stacked(void)
+{
+	static void (*first)(int);
+	struct sigaction sa;
+
+	if (sigaction(SIGSEGV, NULL, &sa) != 0 || sa.sa_handler == on_crash) return false;
+	if (!first) first = sa.sa_handler;
+	return sa.sa_handler != first;
+}
 
 static int run_session(const diatom_session *sn)
 {
@@ -3419,6 +3454,10 @@ int main(int argc, char **argv)
 			diatom_options_clear_pending();
 			if (diatom_env_hw_taken()) {
 				fprintf(stderr, "diatom: recycle after a game with a hardware context\n");
+				g_recycle = true;
+			}
+			if (fault_handlers_stacked()) {
+				fprintf(stderr, "diatom: recycle, two cores' fault handlers are stacked\n");
 				g_recycle = true;
 			}
 #ifdef DIATOM_RECYCLE_ANON_KB

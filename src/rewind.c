@@ -356,6 +356,16 @@ void diatom_rewind_reset(diatom_core *c)
 	g_ser_us = g_ser_max_us = 0;
 }
 
+void diatom_rewind_clear(void)
+{
+	pthread_mutex_lock(&g_qmx);
+	wait_idle_locked();
+	size_buffers_locked(g_size);   /* same size: empties, reallocates nothing */
+	pthread_mutex_unlock(&g_qmx);
+	g_tick = 0;
+	g_in_rewind = false;
+}
+
 void diatom_rewind_shutdown(void)
 {
 	free_all();
