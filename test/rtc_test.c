@@ -33,9 +33,9 @@ int main(void)
 	regs(f, NOW - 1000);
 	assert(base_of(f, 48) == NOW - 1000 - VALUE);
 	assert(base_of(f, 44) == NOW - 1000 - VALUE);
-	/* Saved in this console's future: never a base after now, Gambatte's white screen. */
+	/* Saved in this console's future: the true base, ahead of now, for rtc_hold(). */
 	regs(f, NOW + 1000000);
-	assert(base_of(f, 48) == NOW - VALUE);
+	assert(base_of(f, 48) == NOW + 1000000 - VALUE);
 	regs(f, 0);
 	assert(base_of(f, 48) == NOW - VALUE);
 
@@ -60,6 +60,41 @@ int main(void)
 	memset(f, 0xff, sizeof f);
 	assert(!rtc_convert(f, 48, out, 8, NOW));
 	for (size_t i = 0; i < sizeof out; i++) assert(out[i] == 0x5a);
+
+	/* Gambatte's own file dated after the console's clock: a few minutes, a day, some years. The
+	 * core is given a stand-in while it runs and the real base is back after it. */
+	static const int64_t ahead[] = {300, 86400, 3 * 365 * 86400ll};
+	for (size_t i = 0; i < 3; i++) {
+		struct rtc_standin s = {0};
+		const size_t       n = i == 1 ? 4 : 8;
+
+		rtc_put_le(g, (int)n, NOW + ahead[i]);
+		rtc_hold(&s, g, n, NOW);
+		assert(s.held && rtc_le(g, (int)n) == NOW);
+		rtc_release(&s, g, n);
+		assert(rtc_le(g, (int)n) == (uint64_t)(NOW + ahead[i]));
+		rtc_hold(&s, g, n, NOW + 60); /* the same stand-in all session */
+		assert(rtc_le(g, (int)n) == NOW);
+		rtc_release(&s, g, n);
+		rtc_hold(&s, g, n, NOW - 3600); /* unless the clock goes back again */
+		assert(rtc_le(g, (int)n) == NOW - 3600);
+		rtc_put_le(g, (int)n, NOW - 7200); /* the game set its clock: that stays */
+		rtc_release(&s, g, n);
+		assert(rtc_le(g, (int)n) == NOW - 7200);
+	}
+
+	/* A normal clock and mGBA's registers are never touched. */
+	{
+		struct rtc_standin s = {0};
+
+		rtc_put_le(g, 8, NOW);
+		rtc_hold(&s, g, 8, NOW);
+		assert(!s.held && rtc_le(g, 8) == NOW);
+		regs(f, NOW + 1000000);
+		memcpy(back, f, 48);
+		rtc_hold(&s, f, 48, NOW);
+		assert(!s.held && !memcmp(f, back, 48));
+	}
 
 	puts("rtc: ok");
 	return 0;

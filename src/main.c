@@ -96,6 +96,7 @@ static diatom_core     *g_core;   /* resident, never unloaded - ADR-0006 */
  * as the compiler believes them. */
 static inline void core_run(void)
 {
+	diatom_save_rtc_hold();
 #if defined(__arm__) && defined(__ARM_PCS_VFP)
 	double vsave[8];
 	__asm__ volatile("vstmia %0, {d8-d15}" : : "r"(vsave) : "memory");
@@ -104,6 +105,7 @@ static inline void core_run(void)
 #else
 	g_core->run();
 #endif
+	diatom_save_rtc_release();
 }
 static diatom_policy    g_policy;
 

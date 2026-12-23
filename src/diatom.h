@@ -378,6 +378,8 @@ void diatom_proto_emit_fatal(const char *line);
  * and take explicit PATHS, never slot numbers - Diatom has no concept of a
  * slot, a game or a system, and the launcher owns all three (ADR-0016). */
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path);
+void diatom_save_rtc_hold(void);    /* before each core_run(); rtcfile.h */
+void diatom_save_rtc_release(void); /* and after it */
 void diatom_save_tick(void);       /* once per frame; may schedule a write */
 void diatom_save_now(void);        /* synchronous, through the writer; FLUSH */
 void diatom_save_kick(void);       /* queues a write if SRAM changed, never waits; PAUSE */

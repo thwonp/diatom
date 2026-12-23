@@ -488,7 +488,8 @@ $(BUILD)/statecompat-test: test/statecompat_test.c src/save.c src/diatom.h $(LZ4
 	   -fno-sanitize-recover=all -o $@ test/statecompat_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-statecompat
 
-# A .rtc in another Game Boy core's layout is converted (TortOS plorpos-dntd). Host compiler.
+# A .rtc in another Game Boy core's layout is converted (TortOS plorpos-dntd), and one dated after the
+# console's clock is stood in for (plorpos-lxzb.35). Host compiler.
 check-rtc: $(BUILD)/rtc-test
 	@./$(BUILD)/rtc-test
 
