@@ -3115,12 +3115,23 @@ static finger g_fin;               /* finger.h; ids are slots */
 static bool        g_ds;
 static diatom_rect g_ds_bot, g_ds_cover;
 
-/* What is on the glass now, asked of the kernel; none of it is the game's. */
+/* What is on the glass now, asked of the kernel; none of it is the game's.
+ * Slot and positions too: the kernel names them only when they change, and the
+ * change may have been in what was thrown away (TortOS plorpos-vnkw.1). */
 static void ts_sync(void)
 {
 	struct { __u32 code; __s32 v[TS_SLOTS]; } q;
+	struct input_absinfo a;
 	int n = 0;
 
+	if (ioctl(g_ts_fd, EVIOCGABS(ABS_MT_SLOT), &a) == 0 && a.value >= 0 && a.value < TS_SLOTS)
+		g_ts_slot = a.value;
+	q.code = ABS_MT_POSITION_X;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) >= 0)
+		for (int i = 0; i < TS_SLOTS; i++) g_ts[i].x = q.v[i];
+	q.code = ABS_MT_POSITION_Y;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) >= 0)
+		for (int i = 0; i < TS_SLOTS; i++) g_ts[i].y = q.v[i];
 	q.code = ABS_MT_TRACKING_ID;
 	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) < 0) return;
 	for (int i = 0; i < TS_SLOTS; i++) {
