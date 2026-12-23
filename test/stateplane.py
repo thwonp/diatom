@@ -26,7 +26,10 @@ if os.path.exists(SOCK): os.unlink(SOCK)
 
 # What went to the device, for the quiet check at the end: the stub core's
 # tone as the port was handed it, after the resampler and after quiet.
-TAP = f"/tmp/diatom-stateplane-{os.getpid()}-tap"
+# Beside the binary, not in /tmp: it is tens of MB, /tmp is RAM with a quota,
+# and a tap the disk would not take is cut short without a word - which reads
+# as "the tone never went silent".
+TAP = f"{ROOT}/build/desktop/stateplane-{os.getpid()}-tap"
 def tidy():
     for f in (SOCK, TAP + ".in.raw", TAP + ".out.raw"):
         if os.path.exists(f): os.unlink(f)
@@ -39,10 +42,12 @@ ENV = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
 # A --save of its own, so the probe and the battery saves below never
 # write into the repo.
 import tempfile
-SAVE_DEFAULT = tempfile.mkdtemp(prefix="diatom-save-default-")
+save_default = tempfile.TemporaryDirectory(prefix="diatom-save-default-")
+SAVE_DEFAULT = save_default.name
 p = subprocess.Popen([f"{ROOT}/build/desktop/diatom", "--socket", SOCK,
                       "--tap-audio", TAP, "--save", SAVE_DEFAULT], env=ENV,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+atexit.register(p.kill)     # a run that dies part way must not leave it running
 for _ in range(100):
     if os.path.exists(SOCK): break
     time.sleep(0.05)
@@ -254,7 +259,8 @@ print("STOP ->", stop())
 
 # --- ADR-0024: session persistence over the protocol -----------------------
 import tempfile, pathlib
-tmp = tempfile.mkdtemp(prefix="diatom-persist-")
+persist = tempfile.TemporaryDirectory(prefix="diatom-persist-")
+tmp = persist.name
 st, pv = f"{tmp}/game.state", f"{tmp}/game.bmp"
 
 send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\texit_state={st}\tpreview={pv}")
