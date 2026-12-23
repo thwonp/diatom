@@ -25,7 +25,7 @@ BIN  = f"{ROOT}/build/desktop/diatom"
 # Short, because a Unix socket path is capped near 104 bytes and a scratch
 # directory blows straight through it. The failure is "socket path too long",
 # which reads like a bug in the thing under test.
-SOCK = "/tmp/diatom-proto-check.sock"
+SOCK = f"/tmp/diatom-proto-check-{os.getpid()}.sock"   # two worktrees may run this at once
 ENV  = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
             SDL_AUDIODRIVER="dummy")
 

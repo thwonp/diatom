@@ -35,11 +35,13 @@
 #include "shot.h"
 #include "stylus.h"
 #include "dpadstick.h"
+#include "pacedebt.h"
 #include "rewind.h"
 #if defined(PLATFORM_ANDROID)
 #include <sys/stat.h>
 #include "android_host.h"
 #endif
+#include "replace.h"
 
 /* --- the frame the core last handed us ----------------------------------- */
 static void       *g_frame;
@@ -63,6 +65,7 @@ static char        g_run_save[1024];
 
 typedef struct diatom_session {
 	const char   *core, *rom, *shot, *state_load, *state_exit;
+	const char   *older;      /* a free slot for state_load if the save is newer; NULL = load it regardless */
 	const char   *preview;    /* BMP of the frame, written on pause and exit */
 	const char   *exit_preview; /* state_exit's picture: a save hotkey writes it too (TortOS plorpos-rgds.43) */
 	const char   *shots;      /* the screenshot hotkey's folder, plorpos-gkd.86.2 */
@@ -102,6 +105,7 @@ static bool             g_exit_saved;
  * as the compiler believes them. */
 static inline void core_run(void)
 {
+	diatom_save_rtc_hold();
 #if defined(__arm__) && defined(__ARM_PCS_VFP)
 	double vsave[8];
 	__asm__ volatile("vstmia %0, {d8-d15}" : : "r"(vsave) : "memory");
@@ -110,6 +114,7 @@ static inline void core_run(void)
 #else
 	g_core->run();
 #endif
+	diatom_save_rtc_release();
 }
 static diatom_policy    g_policy;
 
@@ -678,7 +683,7 @@ static void usage(void)
 		"usage: diatom --core <core.so> --rom <file> [--system <dir>] [--save <dir>]\n"
 		"              [--display <mode>] [--filter nearest|sharp]\n"
 		"              [--shader <spec>]   as SETDISPLAY shader=, ADR-0041\n"
-		"              [--load-state <file>] [--state-on-exit <file>]\n"
+		"              [--load-state <file> [--older-state <free slot>]] [--state-on-exit <file>]\n"
 		"              [--firmware <name>]  required in --system, checked first\n"
 		"              [--disc <n>]         multi-disc content: start on image n (0-based)\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
@@ -1144,6 +1149,20 @@ static uint64_t g_ff_shown_us;   /* when the last shown fast-forward frame finis
  * choice across a speed change. */
 static bool g_ff_quieted_us;
 
+/* Every load the player asks for while a game runs: the Quick Load hotkey and
+ * the launcher's LOAD. Rewind does not step back past a load that worked; a
+ * refused one leaves the machine, and so the history, as it was. */
+static bool g_load_unshown;   /* a load worked and no frame has run since */
+
+static bool load_state(const char *path)
+{
+	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
+	if (!diatom_state_load(g_core, path)) return false;
+	diatom_rewind_clear();
+	g_load_unshown = true;
+	return true;
+}
+
 /* Idleness, for the launcher's auto-off.
  *
  * Reported rather than acted on: Diatom does not decide that a device should
@@ -1318,11 +1337,10 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			                  m.path);
 			break;
 		case DIATOM_MSG_LOAD:
-			g_ff_toggled = false;   /* off on a load (plorpos-73b) */
 #if defined(PLATFORM_ANDROID)
 			g_exit_saved = false;
 #endif
-			diatom_proto_send(diatom_state_load(g_core, m.path)
+			diatom_proto_send(load_state(m.path)
 			                  ? "LOADED\tpath=%s" : "ERROR\tcode=state_rejected\tmsg=%s",
 			                  m.path);
 			break;
@@ -1520,8 +1538,7 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 			break;
 		case HK_LOADSTATE:
 			if ((pressed & bit) && sn->state_exit) {
-				g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-				diatom_state_load(g_core, sn->state_exit);
+				load_state(sn->state_exit);
 			}
 			break;
 		case HK_SCREENSHOT:
@@ -2115,7 +2132,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * the frames since the last present exceeded the panel's period, summed,
 	 * never below 0 (waiting for the panel is not credit). */
 	double pdebt_us = 0;
-	uint64_t fs_exit = 0;
+	uint64_t fs_exit = 0, snd_seen = 0;   /* when the last present left, and the sound wait up to then */
 	const double panel_us = 1000000.0 / diatom_port_refresh_hz();
 #endif
 	size_t q_min = (size_t)-1, q_max = 0;
@@ -2243,7 +2260,9 @@ static int run_session_inner(const diatom_session *sn)
 	 * to load is not an error, it just means the game starts normally. That
 	 * fallback is what makes resume-by-default safe across a core update. */
 	diatom_save_init(g_core, g_policy.save_dir, sn->rom);
-	if (sn->state_load && !(resumed = diatom_state_load(g_core, sn->state_load)))
+	if (sn->state_load &&
+	    !(resumed = sn->older ? diatom_state_resume(g_core, sn->state_load, sn->older)
+	                          : diatom_state_load(g_core, sn->state_load)))
 		printf("diatom: no usable state at %s; starting the game normally\n",
 		       sn->state_load);
 	(void)resumed;   /* read on Android only */
@@ -2531,8 +2550,11 @@ static int run_session_inner(const diatom_session *sn)
 			 * hold here, not to be called again - skipping run() keeps
 			 * g_frame exactly as it was instead of quietly resuming forward
 			 * play the player never un-paused. */
-			if (diatom_rewind_step_back(g_core))
+			/* A load made while rewinding emptied the ring: one frame
+			 * all the same, or the picture from before it stays up. */
+			if (diatom_rewind_step_back(g_core) || g_load_unshown)
 				core_run();   /* renders the frame the restore left us at */
+			g_load_unshown = false;
 		} else {
 			/* Locked, an iteration that slipped a vsync took two panel periods and made one frame of audio against two of
 			 * consumption; nothing else puts it back, and the queue empties while the player scrolls. Run the core one
@@ -2570,6 +2592,7 @@ static int run_session_inner(const diatom_session *sn)
 			}
 #endif
 			core_run();   /* renders forward play */
+			g_load_unshown = false;
 			if (!vlock) diatom_rewind_capture(g_core);   /* locked: after present, in the panel's slack (below) */
 			diatom_disk_tick(g_core);   /* a swapped disc's tray closes */
 		}
@@ -2655,17 +2678,23 @@ static int run_session_inner(const diatom_session *sn)
 			paced = diatom_port_pace(pace_ok && g_ff_speed == 1);
 #endif
 #if defined(DIATOM_PORT_PACED) && defined(DIATOM_PORT_FRAMESKIP)
-			/* Core time since the last present left, plus the blit, against
-			 * the panel's period, on top of the debt already carried. */
-			bool fs = fs_tol_us > 0 && paced && g_ff_speed == 1 && !g_rewind_active
-			          && g_frame_fresh && fs_run < 2 && fs_exit
-			          && pdebt_us + (double)(p0 - fs_exit) + pres_est_us - panel_us > fs_tol_us;
+			const double snd_us = fs_exit ? (double)(diatom_audio_waited_us() - snd_seen) : 0;
+			bool fs = paced && g_ff_speed == 1 && !g_rewind_active && g_frame_fresh && fs_run < 2 && fs_exit
+			          && diatom_pace_late(pdebt_us, (double)(p0 - fs_exit), snd_us, pres_est_us, panel_us, fs_tol_us);
 #else
 			bool fs = fs_tol_us > 0 && g_ff_speed == 1 && !g_rewind_active && g_frame_fresh && fs_run < 2
 			          && (double)p0 + pres_est_us - (next_us + frame_us) > fs_tol_us;
 #endif
 
+#if defined(DIATOM_PORT_PACED) && defined(DIATOM_PORT_FRAMESKIP)
+			/* Left out for being late, by the blit skip or by the core: nothing goes to the port. A dupe there takes
+			 * a vsync, so the frame would cost what it was left out to win back (TortOS plorpos-lti4). */
+			const bool left_out = fs || (paced && cs_run && !g_frame_fresh);
+
+			if (left_out) { if (fs) { fs_run++; skipped++; } }
+#else
 			if (fs) { fs_run++; skipped++; present_frame(false); }
+#endif
 			else {
 				fs_run = 0;
 				present_frame(g_frame_fresh);
@@ -2680,19 +2709,9 @@ static int run_session_inner(const diatom_session *sn)
 			{
 				uint64_t e = diatom_port_now_us();
 				double per = fs_exit ? (double)(e - fs_exit) : 0;
-				/* A stall (menu, pause) is not debt. */
-				if (per > 100000.0) pdebt_us = 0;
-				else if (fs_exit) {
-					pdebt_us += per - panel_us;
-					if (pdebt_us < 0) pdebt_us = 0;
-					/* Repaying a long debt would run the core flat out for
-					 * seconds, faster than the sound device drains: the
-					 * queue overflows and the game runs fast. Two frames is
-					 * what the audio queue can take back; a scene that cannot
-					 * hold speed plays slow rather than catching up. */
-					if (pdebt_us > 2 * panel_us) pdebt_us = 2 * panel_us;
-				}
+				if (fs_exit) pdebt_us = diatom_pace_debt(pdebt_us, per, panel_us, !left_out && diatom_port_present_waited(), snd_us);
 				fs_exit = e;
+				snd_seen = diatom_audio_waited_us();
 			}
 #endif
 			g_stat[SLOT(g_mode, g_filter)].present_us
@@ -2740,14 +2759,16 @@ static int run_session_inner(const diatom_session *sn)
 			case DIATOM_MSG_SAVE: {
 				bool ok = diatom_state_save(g_core, m.path);
 
-				if (ok && m.preview[0]) write_preview(m.preview);
+				/* After the state, which may have moved the old picture
+				 * away with its own (save.c, kept_aside). None at all
+				 * rather than the last save's. */
+				if (ok && m.preview[0] && !write_preview(m.preview)) unlink(m.preview);
 				diatom_proto_send(ok ? "SAVED\tpath=%s"
 				                     : "ERROR\tcode=save_failed\tmsg=%s", m.path);
 				break;
 			}
 			case DIATOM_MSG_LOAD:
-				g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-				diatom_proto_send(diatom_state_load(g_core, m.path)
+				diatom_proto_send(load_state(m.path)
 				                  ? "LOADED\tpath=%s"
 				                  : "ERROR\tcode=state_rejected\tmsg=%s", m.path);
 				break;
@@ -3106,8 +3127,10 @@ static int run_session_inner(const diatom_session *sn)
 	 * not a core wedged in retro_run. The launcher escalates a STOP that
 	 * goes unanswered for 2.5 s to SIGTERM, and a DS game's 7.7 MB state on
 	 * the Brick's card took 2.4 s alone - the TERM then ended the resident
-	 * after the game (TortOS plorpos-44vk). Older launchers ignore the line. */
-	if (stop) diatom_proto_send("STOPPING");
+	 * after the game (TortOS plorpos-44vk). Older launchers ignore the line.
+	 * Said after that TERM too: the launcher's KILL came 2.5 s later, into the
+	 * exit save, and it then started the game again (TortOS plorpos-d4g6). */
+	if (stop || g_terminate) diatom_proto_send("STOPPING");
 	diatom_env_core_log_flush();
 	log_guard_end();
 
@@ -3287,12 +3310,30 @@ static long self_anon_kb(void)
 	return kb;
 }
 #endif
-/* A fresh process before the next game: the anon rule above (some ports), and
+/* A fresh process before the next game: the anon rule above (some ports), two
+ * cores' fault handlers stacked (fault_handlers_stacked, below), and
  * on every port after a game that held a hardware context - Flycastrophe, run
  * twice in one process, drew nothing the second time (no frame reached
  * diatom), and such a core leaves its GL threads and pools behind besides;
  * RetroArch reloads the core there too (TortOS plorpos-0spp.1.4). */
 static bool g_recycle;
+
+/* True once two different cores have put a SIGSEGV handler over ours: DSperate
+ * and PokeDaisy DS, two copies of one engine (TortOS plorpos-76yg). Each
+ * installs its handler once and passes on faults that are not its own, so when
+ * the first of the pair plays again its faults go through the second's handler
+ * first - which reads that core's last console, freed at unload. The second
+ * itself still played with its own handler on top, so a fresh process after it
+ * is soon enough, and a player who stays with one of them never pays for it. */
+static bool fault_handlers_stacked(void)
+{
+	static void (*first)(int);
+	struct sigaction sa;
+
+	if (sigaction(SIGSEGV, NULL, &sa) != 0 || sa.sa_handler == on_crash) return false;
+	if (!first) first = sa.sa_handler;
+	return sa.sa_handler != first;
+}
 
 static int run_session(const diatom_session *sn)
 {
@@ -3322,7 +3363,7 @@ int main(int argc, char **argv)
 	 * the crop. nearest because sharp earned nothing visible at these factors
 	 * and is the only thing that has made this loop miss a frame. */
 	const char *display = "stretch", *filter = "nearest";
-	const char *state_load = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
+	const char *state_load = NULL, *older = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
 	const char *shots = NULL;
 	const char *preview_path = NULL, *cheevos_path = NULL;
 	const char *sock = getenv("DIATOM_SOCKET");
@@ -3343,6 +3384,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--filter") && i + 1 < argc) filter = argv[++i];
 		else if (!strcmp(argv[i], "--shader") && i + 1 < argc) shader = argv[++i];
 		else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) state_load = argv[++i];
+		else if (!strcmp(argv[i], "--older-state") && i + 1 < argc) older = argv[++i];
 		else if (!strcmp(argv[i], "--state-on-exit") && i + 1 < argc) state_exit = argv[++i];
 		else if (!strcmp(argv[i], "--preview-on-exit") && i + 1 < argc) preview_path = argv[++i];
 		else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots = argv[++i];
@@ -3404,6 +3446,7 @@ int main(int argc, char **argv)
 	if (!g_policy.system_dir) g_policy.system_dir = ".";
 	if (!g_policy.save_dir)   g_policy.save_dir   = ".";
 	g_save_default = g_policy.save_dir;
+	replace_restore(g_policy.save_dir);
 	g_policy.pixfmt = DIATOM_PIX_RGB565;   /* libretro's default is 0RGB1555,
 	                                          which Diatom refuses; every core
 	                                          measured picked RGB565 anyway */
@@ -3510,6 +3553,7 @@ int main(int argc, char **argv)
 			 * fresh start, not an error, which is what makes it safe to
 			 * pass unconditionally. */
 			sn.state_load = m.resume[0]     ? m.resume     : NULL;
+			sn.older      = m.older;
 			sn.state_exit = m.exit_state[0] ? m.exit_state : NULL;
 			/* The save dir too, per game - the .srm and what a core is told
 			 * by GET_SAVE_DIRECTORY - so a launcher can keep each system's
@@ -3552,6 +3596,10 @@ int main(int argc, char **argv)
 #if defined(PLATFORM_ANDROID)
 			if (diatom_android_fresh_after()) g_recycle = true;
 #endif
+			if (fault_handlers_stacked()) {
+				fprintf(stderr, "diatom: recycle, two cores' fault handlers are stacked\n");
+				g_recycle = true;
+			}
 #ifdef DIATOM_RECYCLE_ANON_KB
 			{
 				long kb = self_anon_kb();
@@ -3575,7 +3623,7 @@ int main(int argc, char **argv)
 		 * three times. */
 		diatom_session sn = {
 			.core = core_path, .rom = rom_path, .shot = shot_path,
-			.state_load = state_load, .state_exit = state_exit,
+			.state_load = state_load, .older = older, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
 			.cheevos = cheevos_path, .console = console, .disc = disc,
 			.limit = limit, .mode = start_mode, .filter = start_filter,

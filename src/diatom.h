@@ -282,6 +282,7 @@ typedef struct {
 	/* Session persistence, ADR-0024: the launcher passes explicit paths
 	 * (ADR-0016), and these are how they arrive. All optional. */
 	char resume[1024];     /* RUN: state to load at start, if it exists */
+	char older[1024];      /* RUN: a free slot for `resume` when the game's save is newer than it */
 	char exit_state[1024]; /* RUN: state written on every way out */
 	bool lazy;             /* STOP: the exit state may reach the card after EXIT (menu Quit only) */
 	char save[1024];       /* RUN: this game's save dir; absent = --save */
@@ -377,6 +378,8 @@ void diatom_proto_emit_fatal(const char *line);
  * and take explicit PATHS, never slot numbers - Diatom has no concept of a
  * slot, a game or a system, and the launcher owns all three (ADR-0016). */
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path);
+void diatom_save_rtc_hold(void);    /* before each core_run(); rtcfile.h */
+void diatom_save_rtc_release(void); /* and after it */
 void diatom_save_tick(void);       /* once per frame; may schedule a write */
 void diatom_save_now(void);        /* synchronous, through the writer; FLUSH */
 void diatom_save_kick(void);       /* queues a write if SRAM changed, never waits; PAUSE */
@@ -388,6 +391,9 @@ bool diatom_state_save(diatom_core *c, const char *path);
 bool diatom_state_save_lazy(diatom_core *c, const char *path);
 void diatom_state_wait(void);
 bool diatom_state_load(diatom_core *c, const char *path);
+/* The load at a launch: not done when the game's .srm changed since the state
+ * was made. The state then moves to `older`, a free slot ("" = none). */
+bool diatom_state_resume(diatom_core *c, const char *path, const char *older);
 
 /* scale.c - geometry is arithmetic and lives here, once, so every port agrees.
  * Performing the blit is hardware and belongs to the port.

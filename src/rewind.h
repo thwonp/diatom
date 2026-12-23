@@ -47,6 +47,11 @@ bool diatom_rewind_refused(void);
  * unavailable that session. */
 void diatom_rewind_reset(diatom_core *c);
 
+/* Forget the history, keep the player's speed and this session's counters:
+ * after a state load, whose older entries belong to the timeline the player
+ * left (TortOS plorpos-glqy). Waits for the worker (a few ms). */
+void diatom_rewind_clear(void);
+
 /* Call once per forward frame (every DIATOM_REWIND_CAPTURE_EVERY'th call
  * captures) - NOT while rewind is active. Costs the frame loop the core's
  * serialize and nothing else: compression happens on a worker thread, and

@@ -31,6 +31,8 @@
 #include "cheevos.h"
 #include "diatom.h"
 #include "lz4.h"
+#include "replace.h"
+#include "rtcfile.h"
 
 /* What a hard power cut or a crash can cost, at most. Was 1 s, which games
  * that use battery RAM as work RAM (Final Fantasy, Kirby's Adventure) turned
@@ -58,11 +60,18 @@ struct state_header {
 	char     magic[8];
 	uint32_t version;
 	uint32_t payload;
-	char     core_name[64];
+	char     core_name[48];
+	/* What the game's .srm held when the state was made (A SAVE NEWER THAN
+	 * THE RESUME POINT). The end of what was a 64-byte name, zeros in every
+	 * older state, so older and newer Diatoms read each other's files. */
+	char     srm_tag[4];
+	uint32_t srm_there;
+	uint8_t  srm_hash[8];
 	char     core_version[32];
 };
+_Static_assert(sizeof(struct state_header) == 112, "the header on the card");
 
-static char        g_sram_path[1024];
+static char        g_sram_path[1024];  /* "" when the .srm is not ours; stays after the shutdown, for the exit state */
 static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
 static uint8_t    *g_shadow;      /* what we last handed to the writer */
 static uint8_t    *g_staging;     /* the writer's private copy */
@@ -71,12 +80,14 @@ static size_t      g_sram_size;
 /* RETRO_MEMORY_RTC (Gambatte's: the time the cartridge's clock counts from, 8 bytes): kept beside the
  * save as <name>.rtc, read at load and written when it changes - synchronously, it is a few bytes and
  * changes only when the game sets its clock. Without it a Game Boy clock restarted from zero at every
- * launch, which Pokemon Gold, Silver and Crystal take for a reset clock (plorpos-f1p.77). */
+ * launch, which Pokemon Gold, Silver and Crystal take for a reset clock (plorpos-f1p.77).
+ * mGBA's and arqGB's is 48 bytes; a file in the other layout is converted as it is read (rtcfile.h). */
 static uint8_t    *g_rtc;
 static size_t      g_rtc_size;
 static char        g_rtc_path[1024];
 static uint8_t     g_rtc_shadow[64];
 static bool        g_rtc_dirty;     /* no file yet: the first flush creates it */
+static struct rtc_standin g_standin;
 static uint64_t    g_last_write;
 
 static pthread_t       g_writer;
@@ -102,7 +113,11 @@ static void logf_(diatom_log_level lvl, const char *fmt, ...)
 	diatom_port_log(lvl, buf);
 }
 
-/* write, fsync, rename, sync. The rename is what makes it atomic: a power cut
+/* The states this game's core refused (A STATE THE CORE REFUSED IS KEPT). */
+#define REFUSED_MAX 8                    /* the launcher's Auto and six slots, and one */
+static char g_refused[REFUSED_MAX][1088];
+
+/* write, fsync, rename, sync (replace.h has the last two). The rename is what makes it atomic: a power cut
  * can lose the new save but can never corrupt the old one. fsync measured free
  * on this filesystem, so there is no argument for skipping it. The sync is for
  * the rename: without it the new directory entry reaches the card only with
@@ -131,12 +146,11 @@ static bool write_atomic(const char *path, const void *data, size_t n)
 	}
 	fsync(fd);
 	close(fd);
-	if (rename(tmp, path) != 0) {
+	if (replace_file_sync(tmp, path) != 0) {
 		logf_(DIATOM_LOG_ERROR, "save: rename %s: %s", path, strerror(errno));
 		unlink(tmp);
 		return false;
 	}
-	sync();
 	return true;
 }
 
@@ -173,10 +187,53 @@ static void stem(const char *path, char *out, size_t n)
 	snprintf(out, n, "%.*s", dot ? (int)(dot - base) : (int)strlen(base), base);
 }
 
+/* The file into the core's clock. A converted one stays as it is on the card until the game changes
+ * its clock. One that is no clock for this core is renamed to <name>.rtc.kept, never passed on and
+ * never written over; if it cannot be, nothing is written this session. */
+static void rtc_load(void)
+{
+	uint8_t in[65];
+	char    kept[1040];
+	size_t  n;
+	FILE   *f = fopen(g_rtc_path, "rb");
+
+	if (f) {
+		n = fread(in, 1, sizeof in, f);
+		fclose(f);
+		if (n && rtc_convert(in, n, g_rtc, g_rtc_size, (int64_t)time(NULL))) {
+			g_rtc_dirty = false;
+			if (n != g_rtc_size)
+				logf_(DIATOM_LOG_INFO, "save: converted %s, %zu bytes, to %zu",
+				      g_rtc_path, n, g_rtc_size);
+			/* mGBA's layout holds no time to come: from a base ahead of this console's
+			 * clock it starts at zero, and writing that would lose the clock. */
+			if (g_rtc_size > 8 && rtc_ahead(in, n, (int64_t)time(NULL))) {
+				logf_(DIATOM_LOG_WARN, "save: %s is ahead of this console's clock; not written",
+				      g_rtc_path);
+				g_rtc_size = 0;
+			}
+		} else if (n) {
+			snprintf(kept, sizeof kept, "%s.kept", g_rtc_path);
+			logf_(DIATOM_LOG_WARN, "save: %s is not a clock for this core; kept as %s", g_rtc_path, kept);
+			if (replace_file_sync(g_rtc_path, kept) != 0) {
+				g_rtc_size = 0;
+				return;
+			}
+		}
+	}
+	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+}
+
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path)
 {
 	char  name[512];
 	FILE *f;
+
+	/* A new game: what the last one's core refused is over. A write still
+	 * going may put its state back, so it goes first. */
+	diatom_state_wait();
+	memset(g_refused, 0, sizeof g_refused);
+	g_sram_path[0] = '\0';
 
 	if (!c->get_memory_data || !c->get_memory_size || !rom_path) return true;
 
@@ -185,15 +242,12 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	stem(rom_path, name, sizeof name);
 	g_rtc_size = c->get_memory_size(RETRO_MEMORY_RTC);
 	g_rtc      = g_rtc_size ? c->get_memory_data(RETRO_MEMORY_RTC) : NULL;
+	memset(&g_standin, 0, sizeof g_standin);
 	if (!g_rtc || g_rtc_size > sizeof g_rtc_shadow) g_rtc_size = 0;
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
 		g_rtc_dirty = true;
-		if ((f = fopen(g_rtc_path, "rb"))) {
-			if (fread(g_rtc, 1, g_rtc_size, f) == g_rtc_size) g_rtc_dirty = false;
-			fclose(f);
-		}
-		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+		rtc_load();
 	}
 
 	/* Measured: SRAM size is per GAME, not per system. Probotector reports 0,
@@ -247,11 +301,48 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	return true;
 }
 
+/* Around every core_run(): rtcfile.h. */
+void diatom_save_rtc_hold(void)
+{
+	const bool said = g_standin.base != 0;
+
+	if (!g_rtc_size) return;
+	rtc_hold(&g_standin, g_rtc, g_rtc_size, (int64_t)time(NULL));
+	if (g_standin.held && !said)
+		logf_(DIATOM_LOG_WARN, "save: this console's clock is behind the game's; %s left as it is",
+		      g_rtc_path);
+}
+
+void diatom_save_rtc_release(void)
+{
+	if (g_rtc_size) rtc_release(&g_standin, g_rtc, g_rtc_size);
+}
+
+/* A file whose base is ahead of the console's clock is still a good one: it is moved to
+ * <name>.rtc.ahead.<base> before a clock the game has set is written. False if it could not be. */
+static bool rtc_keep_ahead(void)
+{
+	uint8_t in[9];
+	char    kept[1064];
+	size_t  n;
+	FILE   *f = fopen(g_rtc_path, "rb");
+
+	if (!f) return true;
+	n = fread(in, 1, sizeof in, f);
+	fclose(f);
+	if (!rtc_ahead(in, n, (int64_t)time(NULL))) return true;
+	snprintf(kept, sizeof kept, "%s.ahead.%llu", g_rtc_path, (unsigned long long)rtc_le(in, (int)n));
+	logf_(DIATOM_LOG_WARN, "save: keeping the clock that was ahead as %s", kept);
+	return replace_file_sync(g_rtc_path, kept) == 0;
+}
+
 /* The clock's base time, when it differs from what is on the card (or there is no file yet). */
 static void rtc_flush(void)
 {
 	if (!g_rtc_size) return;
+	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return; /* never the stand-in */
 	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return;
+	if (!rtc_keep_ahead()) return;
 	if (write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
 		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
 		g_rtc_dirty = false;
@@ -367,6 +458,182 @@ static void marker_clear(const char *path)
 	if (snprintf(m, sizeof m, "%s.loading", path) < (int)sizeof m) unlink(m);
 }
 
+/* ============================================================================
+ * A STATE THE CORE REFUSED IS KEPT (TortOS plorpos-0spp.53).
+ * ============================================================================
+ *
+ * The case it is for: a DS state made without BIOS dumps cannot be resumed once
+ * the dumps are on the card, and the reverse. The core says so and the game
+ * starts from the beginning - and the exit autosave then wrote over the one
+ * state that adding or removing three files would have brought back.
+ *
+ * So a state the core itself said no to is remembered for the session, and the
+ * first save over it moves it to `<state>.kept` instead (its picture,
+ * <name>.bmp, to <name>.bmp.kept). A load the core refuses, or that finds no
+ * state, tries the kept one; if that loads the two change places, so each BIOS
+ * setup finds its own state again however often the files come and go. One kept
+ * file per state, never more: a newer refused one replaces it.
+ *
+ * Moved at the save and not at the refusal, so a crash in between leaves the
+ * slot as it was and the launcher's list never loses a slot.
+ *
+ * The same for a whole state of another version whose size this core does not
+ * take: the core is never asked, but the state is the player's, and a build
+ * that takes it finds it again. With a kept one already there, the state in
+ * the slot (the newer) replaces it, unless the kept one is of a size this core
+ * takes and the slot's is not. Not kept: a damaged file, and one its header
+ * rules out (another core's, STATE_DENY, CORE_NEVER). */
+static int refused_find(const char *path)
+{
+	int i;
+
+	for (i = 0; i < REFUSED_MAX; i++)
+		if (!strcmp(g_refused[i], path)) return i;
+	return -1;
+}
+
+static void refused_set(const char *path, bool on)
+{
+	int i = refused_find(path);
+
+	if (!on) { if (i >= 0) g_refused[i][0] = '\0'; return; }
+	if (i < 0 && (i = refused_find("")) >= 0)
+		snprintf(g_refused[i], sizeof g_refused[i], "%s", path);
+}
+
+/* The picture the launcher keeps beside a state: <name>.state, <name>.bmp. */
+static bool state_bmp(const char *path, char *out, size_t n)
+{
+	size_t len = strlen(path);
+
+	if (len < 6 || strcmp(path + len - 6, ".state") != 0) return false;
+	return snprintf(out, n, "%.*s.bmp", (int)(len - 6), path) < (int)n;
+}
+
+/* path -> path.kept, or back. A picture that is not there must not leave the
+ * other state's behind in its place. */
+static bool kept_move(const char *path, bool aside)
+{
+	char k[1100], b[1100], bk[1110];
+
+	if (snprintf(k, sizeof k, "%s.kept", path) >= (int)sizeof k) return false;
+	if (replace_file_sync(aside ? path : k, aside ? k : path) != 0) return false;
+	if (state_bmp(path, b, sizeof b)) {
+		snprintf(bk, sizeof bk, "%s.kept", b);
+		if (replace_file_sync(aside ? b : bk, aside ? bk : b) != 0) unlink(aside ? bk : b);
+	}
+	return true;
+}
+
+/* Before a save: true when a refused state was moved out of its way. */
+static bool kept_aside(const char *path)
+{
+	if (refused_find(path) < 0 || !kept_move(path, true)) return false;
+	refused_set(path, false);
+	logf_(DIATOM_LOG_INFO, "state: the refused %s is kept as .kept", path);
+	return true;
+}
+
+/* That save failed: the slot is as it was. */
+static void kept_undo(const char *path)
+{
+	if (kept_move(path, false)) refused_set(path, true);
+}
+
+/* The kept state is the one that loaded: it takes the slot back, and what was
+ * there (if anything) is the kept one now. */
+static void kept_swap(const char *path)
+{
+	char t[1100], b[1100] = "", bt[1110] = "", to[1110];
+	bool had;
+
+	if (snprintf(t, sizeof t, "%s.swap", path) >= (int)sizeof t) return;
+	had = rename(path, t) == 0;
+	if (!had && access(path, F_OK) == 0) return;    /* never over a state still there */
+	if (had && state_bmp(path, b, sizeof b)) {
+		snprintf(bt, sizeof bt, "%s.swap", b);
+		if (rename(b, bt) != 0) unlink(bt);
+	}
+	kept_move(path, false);
+	if (!had) return;
+	snprintf(to, sizeof to, "%s.kept", path);
+	replace_file_sync(t, to);
+	if (b[0]) {
+		snprintf(to, sizeof to, "%s.kept", b);
+		replace_file_sync(bt, to);
+	}
+}
+
+/* ============================================================================
+ * A SAVE NEWER THAN THE RESUME POINT (TortOS plorpos-lxzb.17).
+ * ============================================================================
+ *
+ * A state brings its own copy of the save memory. Resumed over a .srm that
+ * changed after it was made - synced from another device, copied in, or saved
+ * in the game before a power loss - it takes the player back, and the next
+ * in-game save writes over the newer one.
+ *
+ * So a state carries a hash of the .srm as it was on the card, and a resume
+ * whose .srm is a different one is not done: the game starts from the save.
+ * The state moves to the free slot the launcher named (RUN older=), or with
+ * none it is kept like a refused one. By content and not by time: a device's
+ * clock can be wrong. Only a resume asks; a slot the player picks just loads.
+ *
+ * Not checked: a state from before this, a .srm that is gone, and games whose
+ * core writes its own files, which Diatom does not know. */
+#define SRM_TAG "SRM1"
+
+/* FNV-1a, 64 bits, of the file on the card. False when there is none. */
+static bool srm_hash(uint8_t out[8])
+{
+	uint8_t  b[16384];
+	uint64_t h = 0xcbf29ce484222325ull;
+	size_t   n, i;
+	FILE    *f = fopen(g_sram_path, "rb");
+	bool     ok;
+
+	if (!f) return false;
+	while ((n = fread(b, 1, sizeof b, f)) > 0)
+		for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+	ok = !ferror(f);
+	fclose(f);
+	memcpy(out, &h, 8);
+	return ok;
+}
+
+static void srm_mark(struct state_header *h)
+{
+	if (!g_sram_path[0]) return;
+	memcpy(h->srm_tag, SRM_TAG, 4);
+	h->srm_there = srm_hash(h->srm_hash);
+}
+
+static bool srm_newer(const char *path)
+{
+	struct state_header h;
+	uint8_t now[8];
+	FILE   *f;
+	bool    ok;
+
+	if (!g_sram_path[0] || !(f = fopen(path, "rb"))) return false;
+	ok = fread(&h, 1, sizeof h, f) == sizeof h;
+	fclose(f);
+	if (!ok || memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
+	    memcmp(h.srm_tag, SRM_TAG, 4) != 0 || !srm_hash(now)) return false;
+	return !h.srm_there || memcmp(now, h.srm_hash, 8) != 0;
+}
+
+/* The state and its picture to a slot that is free; never over one that is not. */
+static bool older_move(const char *path, const char *slot)
+{
+	char b[1100], sb[1100];
+
+	if (!slot[0] || access(slot, F_OK) == 0 || replace_file_sync(path, slot) != 0) return false;
+	if (state_bmp(path, b, sizeof b) && state_bmp(slot, sb, sizeof sb) &&
+	    replace_file_sync(b, sb) != 0) unlink(sb);
+	return true;
+}
+
 /* The state to write, header and payload in one malloc'd buffer; NULL if the
  * core cannot serialise. *total is its size, *payload the core's part. */
 static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
@@ -381,6 +648,10 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	/* A tray still open from a disc pick would be in the state, and a game
 	 * resumed from it would wake to an open lid (plorpos-gkd.47.2). */
 	diatom_disk_close(c);
+
+	/* The save memory in the state is the .srm on the card, or the state would
+	 * look older than a save it already holds. Nothing to do on an exit. */
+	diatom_save_now();
 
 	/* Called immediately before every serialize, never cached. Measured: mGBA
 	 * moved 528448 to 462912 within 600 frames of Golden Sun while reporting
@@ -401,6 +672,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	         si.library_name ? si.library_name : "?");
 	snprintf(h.core_version, sizeof h.core_version, "%s",
 	         si.library_version ? si.library_version : "?");
+	srm_mark(&h);
 
 	if (!c->serialize(buf + sizeof h, n)) {
 		logf_(DIATOM_LOG_ERROR, "state: serialize failed");
@@ -433,7 +705,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 /* One deferred write at a time. Anything that reads or replaces a state file
  * calls diatom_state_wait first, so a launch straight after a quit loads the
  * state that quit wrote, never the one before it. */
-static struct { char path[1088]; uint8_t *buf; size_t total, payload; } g_lz;
+static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; } g_lz;
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
@@ -444,7 +716,8 @@ static void *lazy_write(void *arg)
 		marker_clear(g_lz.path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
-	}
+	} else if (g_lz.aside)
+		kept_undo(g_lz.path);
 	free(g_lz.buf);
 	g_lz.buf = NULL;
 	return NULL;
@@ -467,6 +740,7 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	g_lz.buf = buf; g_lz.total = total; g_lz.payload = payload;
+	g_lz.aside = kept_aside(path);   /* here, not on the thread: the launcher writes the new picture next */
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) {
 		g_lz_live = true;
 		return true;
@@ -480,13 +754,15 @@ bool diatom_state_save(diatom_core *c, const char *path)
 {
 	uint8_t *buf;
 	size_t   total, payload;
-	bool     ok;
+	bool     ok, aside;
 
 	if (!path) return false;
 	diatom_state_wait();
 	if (!(buf = state_build(c, &total, &payload))) return false;
+	aside = kept_aside(path);
 	ok = write_atomic(path, buf, total);
 	free(buf);
+	if (!ok && aside) kept_undo(path);
 	if (ok) {
 		marker_clear(path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
@@ -595,6 +871,9 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 	{ "PokeDaisy", CORE_VARSIZE },   /* GBA, GBC (mGBA's state) */
 	{ "PokeDaisy DS", CORE_VARSIZE },   /* DSperate's state, padded to its upper bound */
 	{ "DSperate",  CORE_VARSIZE },
+	/* 0.7.0 reads 0.6.0's sections, and its state grew with them; one it does
+	 * not read it refuses, and the game is rolled back. */
+	{ "Yabanjin",  CORE_VARSIZE },
 };
 
 /* States known NOT to carry over, by (core name, the version that wrote them):
@@ -789,7 +1068,13 @@ static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
 	return ok;
 }
 
-bool diatom_state_load(diatom_core *c, const char *path)
+/* Worst to best. NO: absent, damaged, or ruled out by its header. UNFIT: a
+ * whole state of another version, of a size this one does not take. REFUSED:
+ * the core said no. */
+enum { LOAD_NO, LOAD_UNFIT, LOAD_REFUSED, LOAD_OK };
+
+/* *tell: the player should hear that an older version's state did not load. */
+static int state_load_file(diatom_core *c, const char *path, bool *tell)
 {
 	struct state_header h;
 	struct retro_system_info si;
@@ -799,17 +1084,15 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	bool     ok, compat = false, window = false;
 	char     marker[1100];
 
-	if (!c->unserialize || !path) return false;
-	diatom_state_wait();
 	f = fopen(path, "rb");
-	if (!f) return false;                     /* absent is not an error */
+	if (!f) return LOAD_NO;                     /* absent is not an error */
 
 	if (fread(&h, 1, sizeof h, f) != sizeof h ||
 	    memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
 	    (h.version != STATE_VERSION && h.version != STATE_VERSION_RAW)) {
 		logf_(DIATOM_LOG_WARN, "state: %s is not a Diatom state", path);
 		fclose(f);
-		return false;
+		return LOAD_NO;
 	}
 
 	/* A state is only meaningful to the exact core that wrote it. Refusing is
@@ -834,7 +1117,7 @@ bool diatom_state_load(diatom_core *c, const char *path)
 			logf_(DIATOM_LOG_WARN, "state: %s was written by %s %s, this is %s %s",
 			      path, h.core_name, h.core_version, nn, nv);
 			fclose(f);
-			return false;
+			return LOAD_NO;
 		}
 	}
 	if (compat) {
@@ -844,33 +1127,25 @@ bool diatom_state_load(diatom_core *c, const char *path)
 
 		if (snprintf(marker, sizeof marker, "%s.loading", path) >= (int)sizeof marker) {
 			fclose(f);
-			return false;
+			return LOAD_NO;
 		}
 		if (access(marker, F_OK) == 0) {
 			char aside[sizeof marker + 16];
 			snprintf(aside, sizeof aside, "%s.unloadable", path);
 			fclose(f);
-			if (rename(path, aside) != 0) unlink(path);
+			if (replace_file_sync(path, aside) != 0) unlink(path);
 			unlink(marker);
 			logf_(DIATOM_LOG_ERROR, "state: %s %s -> %s %s: the last try did not return; set aside (%s)",
 			      h.core_name, h.core_version, nn, nv, aside);
-			compat_notice(path);
-			return false;
-		}
-		if (!state_compat_size_ok(h.payload, c->serialize_size(), window)) {
-			logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: size %u does not fit (core %zu), not tried",
-			      h.core_name, h.core_version, nn, nv, (unsigned)h.payload,
-			      c->serialize_size());
-			fclose(f);
-			compat_notice(path);
-			return false;
+			*tell = true;
+			return LOAD_NO;
 		}
 	}
 	buf = malloc(h.payload);
-	if (!buf) { fclose(f); return false; }
+	if (!buf) { fclose(f); return LOAD_NO; }
+	/* What follows the header: the LZ4 block, or the raw payload. */
+	if (fseek(f, 0, SEEK_END) == 0) zn = ftell(f) - (long)sizeof h;
 	if (h.version == STATE_VERSION) {
-		/* The block is the rest of the file. */
-		if (fseek(f, 0, SEEK_END) == 0) zn = ftell(f) - (long)sizeof h;
 		if (zn > 0 && zn <= LZ4_MAX_INPUT_SIZE &&
 		    fseek(f, (long)sizeof h, SEEK_SET) == 0 && (z = malloc((size_t)zn)) &&
 		    fread(z, 1, (size_t)zn, f) == (size_t)zn &&
@@ -882,12 +1157,26 @@ bool diatom_state_load(diatom_core *c, const char *path)
 			ok = false;
 		free(z);
 	} else
-		ok = fread(buf, 1, h.payload, f) == h.payload;
+		ok = fseek(f, (long)sizeof h, SEEK_SET) == 0 &&
+		     fread(buf, 1, h.payload, f) == h.payload;
 	fclose(f);
 	if (!ok) {
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
 		free(buf);
-		return false;
+		return LOAD_NO;
+	}
+
+	/* After the read, so only a whole state counts as one worth keeping. */
+	if (compat && !state_compat_size_ok(h.payload, c->serialize_size(), window)) {
+		bool whole = h.payload && (h.version == STATE_VERSION || zn == (long)h.payload);
+
+		logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: size %u does not fit (core %zu), not tried",
+		      h.core_name, h.core_version, si.library_name ? si.library_name : "?",
+		      si.library_version ? si.library_version : "?", (unsigned)h.payload,
+		      c->serialize_size());
+		free(buf);
+		*tell = true;
+		return whole ? LOAD_UNFIT : LOAD_NO;
 	}
 
 	if (compat) {
@@ -907,9 +1196,9 @@ bool diatom_state_load(diatom_core *c, const char *path)
 				unlink(marker);
 				logf_(DIATOM_LOG_WARN, "state: %s %s -> %s %s: %s", h.core_name, h.core_version,
 				      si.library_name, si.library_version, why);
-				compat_notice(path);
+				*tell = true;
 				free(buf);
-				return false;
+				return LOAD_NO;
 			}
 			/* Only the armGBA 1.6 state in arqGBA, once, on this copy. */
 			if (!strcmp(h.core_name, "armGBA") && !strcmp(h.core_version, "1.6") &&
@@ -922,10 +1211,10 @@ bool diatom_state_load(diatom_core *c, const char *path)
 		      h.core_name, h.core_version,
 		      si.library_name ? si.library_name : "?",
 		      si.library_version ? si.library_version : "?", why);
-		if (!ok) compat_notice(path);
+		if (!ok) *tell = true;
 		free(buf);
 		if (ok) diatom_cheevos_runtime_reset();
-		return ok;
+		return ok ? LOAD_OK : LOAD_REFUSED;
 	}
 	ok = c->unserialize(buf, h.payload);
 	marker_clear(path);
@@ -940,5 +1229,51 @@ bool diatom_state_load(diatom_core *c, const char *path)
 	 * progress nobody made, and a call site added later would inherit the
 	 * fix instead of having to remember it. */
 	if (ok) diatom_cheevos_runtime_reset();
-	return ok;
+	return ok ? LOAD_OK : LOAD_REFUSED;
+}
+
+static bool state_load(diatom_core *c, const char *path, bool resume)
+{
+	char kept[1100];
+	bool tell = false, quiet = false, keep;
+	int  r, k = LOAD_NO;
+
+	if (!c->unserialize || !path) return false;
+	diatom_state_wait();
+	r = state_load_file(c, path, &tell);
+	if (r != LOAD_OK && snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept &&
+	    access(kept, F_OK) == 0 && !(resume && srm_newer(kept)) && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
+		kept_swap(path);
+		logf_(DIATOM_LOG_INFO, "state: the kept one loaded, back as %s", path);
+		r = LOAD_OK;
+	}
+	/* Worth keeping, and no worse than what is kept already: a state this core
+	 * reads and only its BIOS rules out is not given up for one it cannot. */
+	keep = r != LOAD_OK && r != LOAD_NO && r >= k;
+	refused_set(path, keep);
+	if (keep) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
+	else if (r != LOAD_OK && tell) compat_notice(path);
+	return r == LOAD_OK;
+}
+
+bool diatom_state_load(diatom_core *c, const char *path)
+{
+	return state_load(c, path, false);
+}
+
+bool diatom_state_resume(diatom_core *c, const char *path, const char *older)
+{
+	if (!path) return false;
+	diatom_state_wait();
+	if (!srm_newer(path)) return state_load(c, path, true);
+
+	if (older_move(path, older)) {
+		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, now %s", path, older);
+		diatom_proto_send("NOTICE\tcode=save_newer\tpath=%s", older);
+	} else {
+		refused_set(path, true);
+		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, not resumed", path);
+		diatom_proto_send("NOTICE\tcode=save_newer_kept\tpath=%s", path);
+	}
+	return false;
 }
