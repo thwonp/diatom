@@ -1548,6 +1548,10 @@ bool diatom_port_init(diatom_port_caps *out)
 
 	gov_recover();
 
+	/* Off, whatever the last process left: a GPIO keeps its level when the one
+	 * that set it is killed (TortOS plorpos-0spp.58). */
+	diatom_port_rumble(0);
+
 	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR);
 	g_disp_fd  = open("/dev/disp", O_RDWR);
 	mixer_defaults();
