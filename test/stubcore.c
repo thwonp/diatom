@@ -44,7 +44,8 @@
  *
  * STUBCORE_NAME=X calls itself X, STUBCORE_BUSY_MS=N spends N ms on each call, and STUBCORE_CALL=N covers N frames in a
  * call, one picture and the sound of all - PPSSPP with its frame skip on (TortOS plorpos-0spp.63); =uneven: a frame a
- * call, its sound in none of two calls and double in the next two, as Daxter; =option: as its ppsspp_frameskip says, held
+ * call, its sound in none of two calls and double in the next two, as Daxter; =still: twenty calls of six frames, a
+ * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
  * It also exposes a small, entirely predictable block of system RAM, so the
@@ -511,7 +512,7 @@ void retro_run(void)
 			struct timespec ts = { atoi(busy) / 1000, atoi(busy) % 1000 * 1000000L };
 			nanosleep(&ts, NULL);
 		}
-		int k = !call ? 1 : !strcmp(call, "uneven") ? (int)(calls++ & 2) : atoi(call);
+		int k = !call ? 1 : !strcmp(call, "uneven") ? (int)(calls++ & 2) : !strcmp(call, "still") ? (calls++ < 20 ? 6 : 2) : atoi(call);
 
 		if (call && !strcmp(call, "option")) {
 			struct retro_variable v = { "ppsspp_frameskip", NULL };

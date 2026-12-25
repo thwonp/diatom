@@ -2039,6 +2039,7 @@ static int run_session_inner(const diatom_session *sn)
 	int fs_run = 0;
 	bool show_late;       /* PPSSPP: the rule above does not apply (pacedebt.h) */
 	double call_n = 1;    /* PPSSPP: frames of the game a call covers, more than one with its frame skip on */
+	double call_due = 1;  /* what this very call covered: a long one has taken its time and is not charged to the next */
 	diatom_calls calls = { 0 };
 #ifdef DIATOM_PORT_FRAMESKIP
 	int  cs_run = 0;      /* frames in a row the core was told to skip drawing */
@@ -2463,7 +2464,12 @@ static int run_session_inner(const diatom_session *sn)
 			const uint64_t snd0 = show_late ? diatom_audio_in_samples() : 0;
 
 			core_run();   /* renders forward play */
-			if (show_late) call_n = diatom_call_frames(&calls, (double)(diatom_audio_in_samples() - snd0) / 2, av.timing.sample_rate * frame_us / 1e6);
+			if (show_late) {
+				const double made = (double)(diatom_audio_in_samples() - snd0) / 2, per_frame = av.timing.sample_rate * frame_us / 1e6;
+
+				call_n = diatom_call_frames(&calls, made, per_frame);
+				call_due = per_frame > 0 ? made / per_frame : 1;
+			}
 			g_load_unshown = false;
 			if (!vlock) diatom_rewind_capture(g_core);   /* locked: after present, in the panel's slack (below) */
 			diatom_disk_tick(g_core);   /* a swapped disc's tray closes */
@@ -2896,7 +2902,7 @@ static int run_session_inner(const diatom_session *sn)
 			 * as the queue, so the clock is the sink: a push waits for room (audio.c), which keeps the queue full and
 			 * the speed at 100 %. This clock runs 1 % ahead of it and only holds where nothing plays. In fast-forward no
 			 * sound is queued and this clock is the only one. */
-			next_us += call_n > 1 ? target_us * call_n * (g_ff_speed == 1 ? 0.99 : 1.0) : target_us;
+			next_us += call_n > 1 ? target_us * call_due * (g_ff_speed == 1 ? 0.99 : 1.0) : target_us;
 			now = diatom_port_now_us();
 #ifdef DIATOM_PORT_PACED
 			/* The panel is the clock: present has just waited for it, so

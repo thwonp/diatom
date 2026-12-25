@@ -72,6 +72,8 @@ for binary in sys.argv[2:]:
         r = play(binary, "PPSSPP", 4 * call, call, 360 // call)
         check(f"{call} frames a call: every picture shown, full speed, no more, sound whole",
               r["left_out"] == 0 and 0.97 < r["speed"] < 1.025 and r["dropped"] == 0 and r["lowest"] > 0, say(r))
+    r = play(binary, "PPSSPP", 8, "still", 200)
+    check("six frames a call, then two: a full queue stays full", r["dropped"] == 0 and r["lowest"] > 2400, say(r))
     r = play(binary, "PPSSPP", 0, 3, 100, audio="none")
     check("3 frames a call and no sound device: the clock holds it", 0.97 < r["speed"] < 1.06, say(r))
     r = fast_forward(binary, 2, 2, 3)
