@@ -2088,7 +2088,8 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_port_vsync_default(g_geom_follow);
 	diatom_port_core_name(si.library_name);
 	show_late = diatom_core_shows_late(si.library_name);
-	diatom_audio_set_paces(false);   /* the last game's */
+	diatom_audio_set_paces(false);   /* the last game's, as the next */
+	diatom_options_hold("ppsspp_frameskip", NULL);
 	diatom_port_touch_core(g_geom_follow);
 
 	/* Most cores declare their options during core open, but not all: some
@@ -2396,6 +2397,8 @@ static int run_session_inner(const diatom_session *sn)
 		vlock = diatom_port_vsync_lock(g_ff_speed == 1 && !g_rewind_active);
 		diatom_audio_set_reach(vlock);
 		diatom_env_set_throttle(g_ff_speed > 1, g_rewind_active);
+		/* With its frame skip on PPSSPP holds itself to full speed, so fast-forward did nothing: off meanwhile. */
+		if (show_late) diatom_options_hold("ppsspp_frameskip", g_ff_speed > 1 ? "disabled" : NULL);
 #ifdef DIATOM_PORT_FF_SKIP
 		ff_hide = g_ff_speed > 1 && !g_rewind_active && diatom_port_now_us() - g_ff_shown_us < DIATOM_FF_SHOW_US;
 #endif

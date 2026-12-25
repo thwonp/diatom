@@ -192,6 +192,7 @@ void        diatom_options_define_v2(const struct retro_core_options_v2 *v2);
 void        diatom_options_define_v1(const struct retro_core_option_definition *defs);
 void        diatom_options_define_vars(const struct retro_variable *vars);
 const char *diatom_options_get(const char *key);
+void        diatom_options_hold(const char *key, const char *value);   /* shown to the core instead; NULL: no more */
 bool        diatom_options_set(const char *key, const char *value);
 bool        diatom_options_take_update(void);   /* consumes the flag */
 int         diatom_options_count(void);

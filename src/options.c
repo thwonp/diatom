@@ -260,9 +260,26 @@ void diatom_options_define_vars(const struct retro_variable *vars)
 	log_(DIATOM_LOG_INFO, "options: core declared %d (legacy format)", g_active->n);
 }
 
+static const char *g_held_key, *g_held;
+
+/* The core is shown `value` for `key` whatever is set, until NULL. What is set stays, and may change meanwhile. */
+void diatom_options_hold(const char *key, const char *value)
+{
+	const char *was = g_held;
+	diatom_option *o;
+
+	if (!value == !was) return;
+	g_held_key = key;
+	g_held = value;
+	o = find(key);
+	if (o && strcmp(o->value, value ? value : was)) g_active->dirty = true;
+}
+
 const char *diatom_options_get(const char *key)
 {
 	diatom_option *o = find(key);
+
+	if (o && g_held && !strcmp(key, g_held_key)) return g_held;
 	return (o && o->value[0]) ? o->value : NULL;
 }
 

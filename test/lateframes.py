@@ -21,7 +21,7 @@ def env(name, busy, call, audio="dummy"):
                 STUBCORE_NAME=name, STUBCORE_BUSY_MS=str(busy), STUBCORE_CALL=str(call))
 
 def figures(out, call):
-    call = 1 if call == "uneven" else call
+    call = 1 if isinstance(call, str) else call
     n, secs = re.search(r"(\d+) frames in ([\d.]+)s", out).groups()
     g = lambda p: int(m.group(1)) if (m := re.search(p, out)) else 0
     return dict(speed=int(n) * call * FRAME / float(secs), left_out=g(r"(\d+) frame\(s\) not presented"),
@@ -32,7 +32,7 @@ def play(binary, name, busy, call, frames, audio="dummy"):
                        env=env(name, busy, call, audio), capture_output=True, text=True, timeout=60)
     return figures(r.stdout, call)
 
-def fast_forward(binary, call, speed, secs):
+def fast_forward(binary, call, speed, secs, option=""):
     """The speed of the game under SETSPEED, by the frames the summary counts."""
     path = f"{save.name}/s"
     p = subprocess.Popen([binary, "--socket", path, "--save", save.name], env=env("PPSSPP", 0, call),
@@ -42,6 +42,7 @@ def fast_forward(binary, call, speed, secs):
             if os.path.exists(path): break
             time.sleep(0.05)
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(path); s.settimeout(5)
+        if option: s.sendall(f"SETOPT\t{option}\n".encode())
         s.sendall(f"RUN\tcore={os.path.abspath(stub)}\n".encode())
         got = b""
         while b"RUNNING" not in got: got += s.recv(65536)
@@ -75,6 +76,8 @@ for binary in sys.argv[2:]:
     check("3 frames a call and no sound device: the clock holds it", 0.97 < r["speed"] < 1.06, say(r))
     r = fast_forward(binary, 2, 2, 3)
     check("2 frames a call in 2x fast-forward: 2x", 1.85 < r["speed"] < 2.1, say(r))
+    r = fast_forward(binary, "option", 2, 3, "key=ppsspp_frameskip\tvalue=1")
+    check("frame skip on, 2x fast-forward: off meanwhile, so 2x", 1.8 < r["speed"] < 2.1, say(r))
 
 print("PASS" if not fails else f"{len(fails)} FAILED")
 sys.exit(1 if fails else 0)
