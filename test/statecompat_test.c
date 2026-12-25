@@ -5,12 +5,15 @@
  * refused load, the toast line, and the `.loading` marker's whole life - set
  * during the attempt, gone after it, and acted on at the next start when the
  * attempt never returned (a forked child dies inside unserialize). */
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -32,6 +35,17 @@ void diatom_proto_send(const char *fmt, ...)
 {
 	va_list ap; va_start(ap, fmt); vsnprintf(g_proto, sizeof g_proto, fmt, ap); va_end(ap);
 }
+
+/* save.c's fsync, for the lock the launcher asks while a state is on its way (TortOS plorpos-0spp.60). */
+static bool lock_held(void)
+{
+	int fd = open("/tmp/diatom.saving", O_RDWR), r = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0;
+
+	if (fd >= 0) close(fd);
+	return r;
+}
+static int g_syncs, g_syncs_held;
+int fsync(int fd) { g_syncs++; g_syncs_held += lock_held(); return (int)syscall(SYS_fsync, fd); }
 
 /* ---- the fake core -------------------------------------------------------- */
 #define SZ 1000
@@ -638,6 +652,13 @@ int main(void)
 	/* 8. a state saved by the new core afterwards is an ordinary state. */
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x88);
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x88), "round trip");
+
+	/* 8a. the lock is held while a state is written, on the thread too, and free after it. */
+	fresh(); g_syncs = g_syncs_held = 0;
+	diatom_state_save(&g_core, g_state);
+	diatom_state_save_lazy(&g_core, g_state); diatom_state_wait();
+	CHECK(g_syncs >= 2 && g_syncs_held == g_syncs, "saving lock held in %d of %d writes", g_syncs_held, g_syncs);
+	CHECK(!lock_held(), "and free afterwards");
 
 	/* 8b. a refused state is kept beside the next save, and comes back. */
 	test_kept();

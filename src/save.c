@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -127,6 +128,22 @@ static void logf_(diatom_log_level lvl, const char *fmt, ...)
 #define REFUSED_MAX 8                    /* the launcher's Auto and six slots, and one */
 static char g_refused[REFUSED_MAX][1088];
 
+/* SAVING, to the end of its block: a save is on its way to the card. After a
+ * game on the GPU the socket is closed while its state is still being written
+ * (main.c), so the launcher asks this lock before it starts another (TortOS
+ * plorpos-0spp.60, pdroid-e3k.59). Shared, so holds overlap; the kernel frees
+ * it if the process dies. */
+#define SAVING_LOCK "/tmp/diatom.saving"
+static int saving_on(void)
+{
+	int fd = open(SAVING_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
+	if (fd >= 0) flock(fd, LOCK_SH);
+	return fd;
+}
+static void saving_off(int *fd) { if (*fd >= 0) close(*fd); }
+#define SAVING __attribute__((cleanup(saving_off))) int saving = saving_on()
+
 /* write, fsync, rename, sync (replace.h has the last two). The rename is what makes it atomic: a power cut
  * can lose the new save but can never corrupt the old one. fsync measured free
  * on this filesystem, so there is no argument for skipping it. The sync is for
@@ -142,6 +159,7 @@ static char g_refused[REFUSED_MAX][1088];
  * part of the new file, so it must not take the good one's place. */
 static bool write_atomic(const char *path, const void *data, size_t n)
 {
+	SAVING;
 	char tmp[1088];
 	int  fd;
 	uint64_t t0 = now_us(), t1, t2;
@@ -466,6 +484,7 @@ static bool rtc_flush(void)
 	if (!g_rtc_size) return true;
 	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return true; /* never the stand-in */
 	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return true;
+	SAVING;   /* from here: keeping the old clock leaves no .rtc until the new one is written */
 	if (!rtc_keep_ahead() || !write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
 		g_rtc_retry = now_us() + WRITE_INTERVAL_US;
 		return false;
@@ -678,6 +697,7 @@ static void kept_undo(const char *path)
  * there (if anything) is the kept one now. */
 static void kept_swap(const char *path)
 {
+	SAVING;   /* between its renames the slot is empty */
 	char t[1100], b[1100] = "", bt[1110] = "", to[1110];
 	bool had;
 
@@ -860,6 +880,7 @@ static bool      g_lz_live;
 
 static void *lazy_write(void *arg)
 {
+	SAVING;
 	(void)arg;
 	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
@@ -882,6 +903,7 @@ void diatom_state_wait(void)
 
 bool diatom_state_save_lazy(diatom_core *c, const char *path)
 {
+	SAVING;
 	uint8_t *buf;
 	size_t   total, payload;
 
@@ -902,6 +924,7 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 
 bool diatom_state_save(diatom_core *c, const char *path)
 {
+	SAVING;
 	uint8_t *buf;
 	size_t   total, payload;
 	bool     ok, aside;
