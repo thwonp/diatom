@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Cheat codes, from the launcher's file to the core (TortOS plorpos-4a6l),
+against the stub core, which writes down every call it gets.
+
+    python3 test/cheats.py
+"""
+import atexit, os, socket, subprocess, sys, tempfile, time
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORE = f"{ROOT}/build/desktop/stubcore.so"
+tmpd = tempfile.TemporaryDirectory(prefix="diatom-cheats-")
+T = tmpd.name
+LOG, SOCK = f"{T}/log", f"{T}/sock"
+ENV = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
+           SDL_AUDIODRIVER="dummy", STUBCORE_CHEATLOG=LOG)
+p = subprocess.Popen([f"{ROOT}/build/desktop/diatom", "--socket", SOCK, "--save", T],
+                     env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+atexit.register(p.kill)
+for _ in range(100):
+    if os.path.exists(SOCK): break
+    time.sleep(0.05)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(SOCK); s.settimeout(20)
+buf = b""
+
+def wait(*verbs):
+    """The next line that starts with one of `verbs`."""
+    global buf
+    while True:
+        while b"\n" in buf:
+            l, buf = buf.split(b"\n", 1)
+            l = l.decode()
+            if l.split("\t")[0] in verbs: return l
+        d = s.recv(65536)
+        if not d: raise SystemExit("diatom went away")
+        buf += d
+
+def send(m, *verbs):
+    s.sendall((m + "\n").encode())
+    return wait(*verbs)
+
+def calls():
+    """What the core was asked since last time."""
+    if not os.path.exists(LOG): return []
+    with open(LOG) as f: got = f.read().splitlines()
+    os.unlink(LOG)
+    return got
+
+fails = []
+def check(name, got, want):
+    ok = got == want
+    print(("  ok   " if ok else "  FAIL ") + name + ("" if ok else f"\n         got  {got}\n         want {want}"))
+    if not ok: fails.append(name)
+
+def put(name, text):
+    with open(f"{T}/{name}", "w", newline="") as f: f.write(text)
+    return f"{T}/{name}"
+
+rom = put("game.bin", "0" * 16)
+two = put("two", "SXIOPO\r\n\n7E0DBF09\n")
+A = ["clear", "0 1 SXIOPO", "1 1 7E0DBF09"]
+state = f"{T}/state"
+
+def run(extra=""):
+    send(f"RUN\tcore={CORE}\trom={rom}{extra}", "RUNNING", "ERROR")
+    send("CHEEVOS", "CHEEVOS")      # answered by the loop: the warmup is over
+def stop(): send("STOP", "EXIT")
+
+# With none on, the core is not spoken to about cheats, whatever happens.
+run()
+send(f"SAVE\tpath={state}", "SAVED", "ERROR")
+send(f"LOAD\tpath={state}", "LOADED", "ERROR")
+send("RESET", "RESETDONE")
+send("SETDISC\tindex=1", "DISC")
+check("an empty list is none", send("SETCHEATS\tpath=", "CHEATS", "ERROR"), "CHEATS\tcount=0")
+stop()
+check("no cheat on: no call at all", calls(), ["LOAD", "RESET", "UNLOAD"])
+
+run(f"\tcheats={two}")
+check("RUN gives the codes, CRLF and blank lines dropped", calls(), A)
+send(f"LOAD\tpath={state}", "LOADED", "ERROR")
+check("taken back before a state load and given again after", calls(), ["clear", "LOAD"] + A)
+send("RESET", "RESETDONE")
+check("and around a reset", calls(), ["clear", "RESET"] + A)
+send("SETDISC\tindex=1", "DISC")
+check("and around a disc change", calls(), ["clear"] + A)
+send(f"LOAD\tpath={T}/nothing", "LOADED", "ERROR")
+check("a load that fails leaves them on", calls(), ["clear"] + A)
+
+long = "A" * 20000
+check("a code longer than a protocol line",
+      send("SETCHEATS\tpath=" + put("long", long + "\n"), "CHEATS", "ERROR"), "CHEATS\tcount=1")
+check("replaces the list whole", calls(), ["clear", "clear", "0 1 " + long])
+send("SETCHEATS\tpath=", "CHEATS", "ERROR")
+check("the last one off clears the core", calls(), ["clear"])
+send("RESET", "RESETDONE")
+check("and it is left alone again", calls(), ["RESET"])
+send(f"SETCHEATS\tpath={two}", "CHEATS", "ERROR"); calls()
+got = send(f"SETCHEATS\tpath={T}/gone", "CHEATS", "ERROR").split("\t")[1]
+check("a file that will not open says so, and none are on", (got, calls()),
+      ("code=bad_cheats", ["clear"]))
+send(f"SETCHEATS\tpath={two}", "CHEATS", "ERROR"); calls()
+stop()
+check("the core is cleared before the game is unloaded", calls(), ["clear", "UNLOAD"])
+
+# The same resident core, the next game: nothing of the last one's.
+run()
+send("RESET", "RESETDONE")
+stop()
+check("nothing leaks into the next game", calls(), ["RESET", "UNLOAD"])
+
+# In the menu too, where the launcher sends it from.
+run()
+send("PAUSE", "PAUSED")
+check("while paused", send(f"SETCHEATS\tpath={two}", "CHEATS", "ERROR"), "CHEATS\tcount=2")
+s.sendall(b"RESUME\n"); send("CHEEVOS", "CHEEVOS")
+check("takes effect at once", calls(), A)
+stop()
+print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
+sys.exit(1 if fails else 0)

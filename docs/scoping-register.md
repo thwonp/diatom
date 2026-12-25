@@ -1745,3 +1745,7 @@ operation never occurs.
       twice. A third target arrives with the Miniloong port, which is [NOT
       PLANNED] (§4).
 
+- [x] **[OPEN]** Cheat codes → **[ADR-0050](decisions/0050-cheat-codes-are-a-file-the-launcher-writes.md)**
+      *(Accepted)*. The launcher reads the `.cht`, keeps what is on and knows
+      what each core reads; Diatom hands the strings over and takes them back.
+

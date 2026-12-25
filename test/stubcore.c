@@ -48,11 +48,14 @@
  * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
+ * STUBCORE_CHEATLOG=FILE appends each cheat call, load, reset and unload to FILE.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
  * Test fixture. Not part of Diatom's runtime.
  */
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -308,8 +311,23 @@ static void mic_frame(void)
 	if (n > 0) mic_n += (unsigned long long)n;
 }
 
+/* STUBCORE_CHEATLOG=FILE: every call that matters to a cheat, in order. */
+static void cheat_log(const char *fmt, ...)
+{
+	const char *path = getenv("STUBCORE_CHEATLOG");
+	FILE *f = path ? fopen(path, "a") : NULL;
+	va_list ap;
+
+	if (!f) return;
+	va_start(ap, fmt);
+	vfprintf(f, fmt, ap);
+	va_end(ap);
+	fclose(f);
+}
+
 void retro_unload_game(void)
 {
+	cheat_log("UNLOAD\n");
 	if (!mic) return;
 	fprintf(stderr, "stubcore: mic %llu samples, peak %d, rms %.0f\n",
 	        mic_n, mic_peak, mic_n ? sqrt(mic_sq / (double)mic_n) : 0.0);
@@ -322,7 +340,7 @@ size_t retro_serialize_size(void) { return sizeof frame; }
 bool retro_serialize(void *d, size_t n)
 { if (n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
 bool retro_unserialize(const void *d, size_t n)
-{ if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
+{ cheat_log("LOAD\n"); if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
 
 /* A block of "system RAM", so the achievement path (ADR-0025, ADR-0026) has
  * something real to read. Deliberately predictable: an achievement condition
@@ -364,10 +382,10 @@ size_t retro_get_memory_size(unsigned id)
 		return getenv("STUBCORE_SRAM") ? sizeof sram : 0;
 	return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof sysram : 0;
 }
-void retro_reset(void) { frame = 0; }
-void retro_cheat_reset(void) { }
+void retro_reset(void) { frame = 0; cheat_log("RESET\n"); }
+void retro_cheat_reset(void) { cheat_log("clear\n"); }
 void retro_cheat_set(unsigned i, bool e, const char *c)
-{ (void)i; (void)e; (void)c; }
+{ cheat_log("%u %d %s\n", i, e, c); }
 
 static uint16_t rgb565(int r, int g, int b)
 {

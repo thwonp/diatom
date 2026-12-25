@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cheats.h"
 #include "cheevos.h"
 #include "diatom.h"
 
@@ -103,6 +104,9 @@ bool diatom_core_open(diatom_core *c, const char *path)
 	BIND(unserialize,                "retro_unserialize");
 	BIND(get_memory_data,            "retro_get_memory_data");
 	BIND(get_memory_size,            "retro_get_memory_size");
+	/* Not worth refusing a core over: without them it takes no codes. */
+	*(void **)&c->cheat_reset = dlsym(c->handle, "retro_cheat_reset");
+	*(void **)&c->cheat_set   = dlsym(c->handle, "retro_cheat_set");
 
 	return true;
 }
@@ -499,6 +503,7 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 void diatom_core_stop(diatom_core *c)
 {
 	diatom_disk_close(c);
+	diatom_cheats_drop(c);
 	if (c->game_loaded) {
 		c->unload_game();
 		c->game_loaded = false;
