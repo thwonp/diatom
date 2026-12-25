@@ -2365,8 +2365,9 @@ static int run_session_inner(const diatom_session *sn)
 		}
 		g_audio_warmup = false;
 		/* After the first frames, so every core is up and a resumed state is
-		 * in memory before a code reads what it replaces. */
-		if (sn->cheats) diatom_cheats_load(g_core, sn->cheats);
+		 * in memory before a code reads what it replaces.
+		 * With none too: what came while idle was for no game. */
+		diatom_cheats_load(g_core, sn->cheats);
 		st4 = diatom_port_now_us();
 		printf("diatom: warmup 3 frames in %.1f ms\n", (st4 - w0) / 1000.0);
 		/* One line a game: where RUN to first frame went (2wl.12). */
@@ -3137,6 +3138,7 @@ static int run_session_inner(const diatom_session *sn)
 		       diatom_audio_ratio_drift() * 100.0, 0.5);
 	}
 
+	diatom_cheats_farewell(g_core);
 	diatom_core_stop(g_core);
 	/* No dlclose. Ever. ADR-0006. */
 

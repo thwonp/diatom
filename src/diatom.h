@@ -80,7 +80,7 @@ typedef struct {
 	size_t (*get_memory_size)(unsigned);
 	void   (*cheat_reset)(void);                       /* NULL if absent, as below */
 	void   (*cheat_set)(unsigned, bool, const char *);
-	bool   (*cheat_failed)(unsigned);                  /* not libretro's: our fake-08 has it */
+	int    (*cheat_failed)(unsigned);                  /* not libretro's: our fake-08 has it */
 } diatom_core;
 
 /* zip.c - launcher libraries arrive zipped, one ROM per archive */

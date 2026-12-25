@@ -15,7 +15,7 @@
  * from spending the frame. */
 #define MAX_WRITES  (1u << 20)
 
-enum { SET = 1, INCREASE, DECREASE, IF_EQUAL, IF_NOT_EQUAL, IF_LESS, IF_GREATER };
+enum { NOTHING, SET, INCREASE, DECREASE, IF_EQUAL, IF_NOT_EQUAL, IF_LESS, IF_GREATER };
 
 typedef struct {
 	unsigned type, size, big, address, value, count, address_step, value_step, mask;
@@ -32,14 +32,19 @@ static int    g_nmap;
 bool diatom_pokes_add(const char *line)
 {
 	poke p;
+	bool fits;
 	char end;
 
 	if (g_n == MAX_POKES ||
 	    sscanf(line, DIATOM_POKE "%u %u %u %u %u %u %u %u %u %c", &p.type, &p.size, &p.big, &p.address,
 	           &p.value, &p.count, &p.address_step, &p.value_step, &p.mask, &end) != 9 ||
-	    p.type > IF_GREATER || p.size > 5 || p.count > MAX_WRITES - g_writes ||
+	    p.type > IF_GREATER || p.size > 5 ||
 	    /* A step of bits is walked. */
 	    (p.size < 3 && p.count && p.address_step > MAX_WRITES / p.count)) return false;
+	if (p.type >= IF_EQUAL) p.count = 0;   /* writes nothing */
+	/* One too many keeps its place, or the condition before it would decide
+	 * about the entry after it. */
+	if (!(fits = p.count <= MAX_WRITES - g_writes)) p = (poke){ .type = NOTHING };
 	if (g_n == g_cap) {
 		int cap = g_cap ? g_cap * 2 : 16;
 		poke *more = realloc(g_poke, (size_t)cap * sizeof *more);
@@ -50,7 +55,7 @@ bool diatom_pokes_add(const char *line)
 	}
 	g_writes += p.count;
 	g_poke[g_n++] = p;
-	return true;
+	return fits;
 }
 
 void diatom_pokes_clear(void)

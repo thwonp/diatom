@@ -17,11 +17,16 @@
  * (none are on then). */
 int diatom_cheats_load(diatom_core *c, const char *path);
 
-/* CHEATS count=<n> [failed=<i>,...]: how many are on, and which of the codes the
- * core turned off over an error in them, counted from 0 in the file's order.
+/* CHEATS count=<n> [failed=<i>,... [stopped=<i>,...]]: how many are on, and which
+ * of the codes the core turned off over an error in them, counted from 0 in the
+ * file's order; `stopped` are those of them that ran for too long.
  * Only a core that has retro_cheat_failed can say (our fake-08, whose codes are
  * lines of Lua). */
 void diatom_cheats_emit(diatom_core *c);
+
+/* As the game ends, before diatom_core_stop: the same line, unasked, if a code
+ * was stopped, so that the launcher does not start the next session with it. */
+void diatom_cheats_farewell(diatom_core *c);
 
 /* Around a state load, a reset and a disc change: the codes are taken back
  * before (some cores put the bytes a code replaced back into memory, which must

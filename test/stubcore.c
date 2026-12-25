@@ -423,11 +423,13 @@ size_t retro_get_memory_size(unsigned id)
 	return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof sysram : 0;
 }
 void retro_reset(void) { frame = 0; ram_old(); cheat_log("RESET\n"); }
-static unsigned cheats_bad;   /* codes that start with "bad" fail */
-void retro_cheat_reset(void) { cheat_log("clear\n"); cheats_bad = 0; }
+static unsigned cheats_bad;   /* codes that start with "bad" fail, with "bad loop" for running too long */
+static unsigned cheats_long;
+void retro_cheat_reset(void) { cheat_log("clear\n"); cheats_bad = cheats_long = 0; }
 void retro_cheat_set(unsigned i, bool e, const char *c)
-{ cheat_log("%u %d %s\n", i, e, c); if (i < 32 && !strncmp(c, "bad", 3)) cheats_bad |= 1u << i; }
-bool retro_cheat_failed(unsigned i) { return i < 32 && cheats_bad >> i & 1; }
+{ cheat_log("%u %d %s\n", i, e, c); if (i < 32 && !strncmp(c, "bad", 3)) cheats_bad |= 1u << i;
+  if (i < 32 && !strncmp(c, "bad loop", 8)) cheats_long |= 1u << i; }
+int retro_cheat_failed(unsigned i) { return i > 31 ? 0 : cheats_long >> i & 1 ? 2 : cheats_bad >> i & 1; }
 
 static uint16_t rgb565(int r, int g, int b)
 {

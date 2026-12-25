@@ -91,6 +91,7 @@ int main(void)
 	   !diatom_pokes_add("@poke x"), "a line that is not one is refused");
 	ck(!diatom_pokes_add("@poke 1 3 0 0 1 4294967295 1 0 0") && !diatom_pokes_add("@poke 1 0 0 0 1 2 4294967295 0 1"),
 	   "and one that would take the frame");
+	diatom_pokes_clear();
 	asked = 0;
 	diatom_pokes_frame(&core);
 	ck(!asked, "with none on the core is not asked");
@@ -121,6 +122,24 @@ int main(void)
 		diatom_pokes_reset();
 		diatom_pokes_frame(&core);
 		ck(true, "a new game forgets the old one's map");
+	}
+	{
+		uint8_t four[4] = { 0 };
+		int i, n = 0;
+
+		diatom_pokes_clear();
+		ram = four; ram_n = 4;
+		for (i = 0; i < 16; i++) n += diatom_pokes_add("@poke 1 3 0 0 7 65536 0 0 0");
+		ck(n == 16 && diatom_pokes_add("@poke 4 3 0 1 1 1 1 0 0") && !diatom_pokes_add("@poke 1 3 0 2 5 1 1 0 0"),
+		   "2^20 writes a frame fit, one more does not; a condition writes nothing");
+		diatom_pokes_clear();
+		for (i = 0; i < 15; i++) diatom_pokes_add("@poke 1 3 0 0 7 65536 0 0 0");
+		diatom_pokes_add("@poke 4 3 0 1 1 1 1 0 0");       /* does not hold */
+		diatom_pokes_add("@poke 1 3 0 2 5 65537 0 0 0");   /* too many: its own, and left out */
+		diatom_pokes_add("@poke 1 3 0 3 9 1 1 0 0");       /* another cheat's */
+		diatom_pokes_frame(&core);
+		ck(four[0] == 7 && !four[2] && four[3] == 9, "a condition before one left out does not decide about the next");
+		ram = NULL;
 	}
 	diatom_pokes_clear();
 	printf(fails ? "\n%d FAILED\n" : "\nok: pokes\n", fails);

@@ -109,6 +109,12 @@ check("and so does the answer to a new list", send("SETCHEATS\tpath=" + put("f2"
 send("SETCHEATS\tpath=", "CHEATS", "ERROR")
 check("none on, none failed", send("CHEATS", "CHEATS", "ERROR"), "CHEATS\tcount=0")
 stop()
+run("\tcheats=" + put("loops", "bad one\nSXIOPO\nbad loop\n"))
+check("and which of them ran for too long", send("CHEATS", "CHEATS", "ERROR"), "CHEATS\tcount=3\tfailed=0,2\tstopped=2")
+check("which it says again as the game ends", (send("STOP", "CHEATS", "EXIT"), wait("CHEATS", "EXIT")),
+      ("CHEATS\tcount=3\tfailed=0,2\tstopped=2", "EXIT\treason=user"))
+run("\tcheats=" + put("failing", "bad one\n"))
+check("and nothing of an error that shows by itself", send("STOP", "CHEATS", "EXIT"), "EXIT\treason=user")
 calls()
 
 # The same resident core, the next game: nothing of the last one's.
@@ -160,6 +166,14 @@ check("and none of it in the next game", ram(none), none)
 stop()
 run(f"\tcheats={one}")
 check("on from RUN", ram(on), on)
+stop()
+calls()
+
+# A list that comes after the game has ended was that game's.
+send("SETCHEATS\tpath=" + put("mix", "SXIOPO\n" + poke(0, 42)), "CHEATS", "ERROR")
+run()
+send("CHEEVOS", "CHEEVOS"); time.sleep(0.2)
+check("one sent between games is in neither", (ram(none), calls()), (none, []))
 stop()
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

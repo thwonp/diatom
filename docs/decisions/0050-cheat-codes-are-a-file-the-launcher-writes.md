@@ -22,7 +22,7 @@ string a line, and names it:
 |---|---|
 | `RUN … cheats=<file>` | on from the start |
 | `SETCHEATS path=<file>` | replaces the list, in the menu or in play; an empty path is none. Answered `CHEATS count=<n>` or `ERROR code=bad_cheats` |
-| `CHEATS` | the same `CHEATS count=<n>`, with `failed=<i>,<j>` if the core turned codes off over an error in them (counted from 0, in the file's order) |
+| `CHEATS` | the same `CHEATS count=<n>`, with `failed=<i>,<j>` if the core turned codes off over an error in them (counted from 0, in the file's order), and `stopped=<j>` for those of them that ran for too long. Sent unasked before `EXIT` if any was stopped, so the launcher can leave it off next time |
 
 A path, as `cheevos=` is (ADR-0026): PSP codes run past 15 KB.
 

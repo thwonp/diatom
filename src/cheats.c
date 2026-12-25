@@ -110,13 +110,22 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 
 void diatom_cheats_emit(diatom_core *c)
 {
-	char failed[512] = "";
-	int at = 0;
+	char failed[400] = "", stopped[400] = "";
+	size_t f = 0, s = 0;
 
-	for (int i = 0; g_given && c->cheat_failed && i < g_n && at < (int)sizeof failed - 16; i++)
-		if (c->cheat_failed((unsigned)i))
-			at += snprintf(failed + at, sizeof failed - (size_t)at, "%s%d", at ? "," : "\tfailed=", i);
-	diatom_proto_send("CHEATS\tcount=%d%s", g_n + g_pokes, failed);
+	for (int i = 0; g_given && c->cheat_failed && i < g_n && f < sizeof failed - 16; i++) {
+		int why = c->cheat_failed((unsigned)i);
+
+		if (why) f += (size_t)snprintf(failed + f, sizeof failed - f, "%s%d", f ? "," : "\tfailed=", i);
+		if (why == 2) s += (size_t)snprintf(stopped + s, sizeof stopped - s, "%s%d", s ? "," : "\tstopped=", i);
+	}
+	diatom_proto_send("CHEATS\tcount=%d%s%s", g_n + g_pokes, failed, stopped);
+}
+
+void diatom_cheats_farewell(diatom_core *c)
+{
+	for (int i = 0; g_given && c->cheat_failed && i < g_n; i++)
+		if (c->cheat_failed((unsigned)i) == 2) { diatom_cheats_emit(c); return; }
 }
 
 void diatom_cheats_drop(diatom_core *c)
