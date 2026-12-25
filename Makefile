@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -519,6 +519,16 @@ $(BUILD)/stylus-test: test/stylus_test.c src/stylus.c src/stylus.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/stylus_test.c src/stylus.c
 .PHONY: check-stylus
+
+# A finger on a game's panel (TortOS plorpos-vnkw), on a fake clock. Host compiler.
+check-finger: $(BUILD)/finger-test
+	@./$(BUILD)/finger-test
+
+$(BUILD)/finger-test: test/finger_test.c src/finger.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/finger_test.c
+.PHONY: check-finger
 
 # D-pad as Stick (TortOS plorpos-0spp.21). Host compiler.
 check-dpadstick: $(BUILD)/dpadstick-test

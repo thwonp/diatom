@@ -78,6 +78,8 @@ typedef struct diatom_session {
 static bool state_plane_msg(const diatom_msg *m);
 static void levels_forget(void);
 static void apply_display(int mode, diatom_filter filter);
+/* Optional port hook: where a finger finds a DS's bottom screen (diatom_port.h). */
+__attribute__((weak)) void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover) { (void)ds; (void)bottom; (void)cover; }
 /* Which DS screen is the big one: the swap hotkey's (plorpos-3yv.47). */
 /* Menu held 700 ms, seen by the main loop itself (plorpos-gl5.4). */
 static bool g_menu_held_switcher;
@@ -923,8 +925,10 @@ static void present_frame(bool fresh)
 }
 static void apply_display(int mode, diatom_filter filter)
 {
-	diatom_rect top, bot;
+	const diatom_scale_mode m = diatom_modes[mode].mode;
+	diatom_rect top, bot, touch = { 0, 0, 0, 0 }, cover = { 0, 0, 0, 0 };
 	char screens[128] = "";
+	bool split = false;
 
 	g_mode   = mode;
 	g_filter = filter;
@@ -944,6 +948,7 @@ static void apply_display(int mode, diatom_filter filter)
 	if ((g_caps.split || !is_overlay(diatom_modes[mode].mode))
 	    && diatom_ds_rects(diatom_modes[mode].mode, g_base_w, g_base_h,
 	                       g_caps.surface_w, g_caps.surface_h, g_ds_fill, &top, &bot)) {
+		split = g_caps.split;       /* else the frame is drawn whole, at g_dst */
 		diatom_port_split(true, top, bot);
 		/* The preview is the raw stacked core frame. Its consumer needs
 		 * both actual destinations, not the single-frame fallback rect. */
@@ -955,6 +960,21 @@ static void apply_display(int mode, diatom_filter filter)
 		diatom_rect z = { 0, 0, 0, 0 };
 		diatom_port_split(false, z, z);
 	}
+	/* Where a finger finds the bottom screen when no split says it. */
+	if (ds_stacked() && !split) {
+		if (m == DIATOM_SCALE_DS_BOTTOM) touch = g_dst;
+		else if (m == DIATOM_SCALE_DS_TOP_FOCUS)
+			diatom_ds_focus_rects(g_caps.surface_w, g_caps.surface_h, true, &top, &touch);
+		else if (m == DIATOM_SCALE_DS_BOTTOM_FOCUS)
+			diatom_ds_focus_rects(g_caps.surface_w, g_caps.surface_h, false, &touch, &top);
+		else if (m == DIATOM_SCALE_DS_TOP_OVERLAY)
+			diatom_ds_overlay_rects(g_caps.surface_w, g_caps.surface_h, g_ds_fill, &top, &touch);
+		else if (m == DIATOM_SCALE_DS_BOTTOM_OVERLAY)
+			diatom_ds_overlay_rects(g_caps.surface_w, g_caps.surface_h, g_ds_fill, &touch, &cover);
+		else if (m != DIATOM_SCALE_DS_TOP)      /* the stacked frame whole */
+			touch = (diatom_rect){ g_dst.x, g_dst.y + g_dst.h / 2, g_dst.w, g_dst.h - g_dst.h / 2 };
+	}
+	diatom_port_ds_touch(ds_stacked() && !split, touch, cover);
 	printf("diatom: display %-10s %-7s %4dx%-4d at %4d,%-4d  %s%s\n",
 	       diatom_modes[mode].name, filter_name(filter),
 	       g_dst.w, g_dst.h, g_dst.x, g_dst.y, diatom_modes[mode].note,
@@ -2091,7 +2111,7 @@ static int run_session_inner(const diatom_session *sn)
 	show_late = diatom_core_shows_late(si.library_name);
 	diatom_audio_set_paces(false);   /* the last game's, as the next */
 	diatom_options_hold("ppsspp_frameskip", NULL);
-	diatom_port_touch_core(g_geom_follow);
+	diatom_port_touch_core(si.library_name && !strncmp(si.library_name, "PokeDaisy", 9));   /* the DS core too */
 
 	/* Most cores declare their options during core open, but not all: some
 	 * wait until content is loaded, because what they offer depends on the
