@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-lateframes check-options check-statecompat check-rtc
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -559,6 +559,16 @@ $(BUILD)/pacedebt-test: test/pacedebt_test.c src/pacedebt.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/pacedebt_test.c -lm
 .PHONY: check-pacedebt
+
+# Rate control once PPSSPP's frame skip is turned off (TortOS plorpos-5usn), on simulated time. Host compiler.
+check-audiopace: $(BUILD)/audiopace-test
+	@./$(BUILD)/audiopace-test
+
+$(BUILD)/audiopace-test: test/audiopace_test.c src/audio.c src/diatom.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/audiopace_test.c -lm
+.PHONY: check-audiopace
 
 # Which cores have pictures left out when the loop is late, and the pace of a call that covers several frames (TortOS
 # plorpos-0spp.63): the stub core, slowed down, in Diatom built with the frame-skip rule - as an unpaced port, and as a

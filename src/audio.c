@@ -376,8 +376,11 @@ void diatom_audio_sync(void)
 	 * steady-state error to zero.
 	 *
 	 * The integral is clamped rather than left to wind up: without that, a long
-	 * stall banks correction that then overshoots for just as long. */
-	g_integral += delta * I_GAIN;
+	 * stall banks correction that then overshoots for just as long.
+	 *
+	 * Where the queue is the clock, full means nothing and is not learned: kept, it made too little sound for a minute
+	 * once frame skip was turned off. It still undoes what a low queue taught. */
+	if (!g_paces || delta < 0 || g_integral < 0) g_integral += delta * I_GAIN;
 	if (g_integral < -g_adj_clamp) g_integral = -g_adj_clamp;
 	if (g_integral >  g_adj_clamp) g_integral =  g_adj_clamp;
 
