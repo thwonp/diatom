@@ -119,6 +119,8 @@ system put it.
 - **A mismatched `.srm` loads `min(file, sram)` with a warning** rather than
   being refused. A partial load usually still yields a working save; refusing
   guarantees the player loses it.
+  An MBC2 cartridge's save in another Game Boy core's layout is converted
+  instead, and the file as it was kept once as `<rom>.srm.kept`.
 - **The signal handler sets a flag and does no I/O.** The frame loop notices
   after `retro_run` returns, costing about 10 ms of the ~810 ms budget.
 
