@@ -1312,6 +1312,10 @@ static int g_pad = -1;
 
 bool diatom_port_init(diatom_port_caps *out)
 {
+	/* Off, whatever the last process left: a GPIO keeps its level when the one
+	 * that set it is killed (TortOS plorpos-0spp.58). */
+	diatom_port_rumble(0);
+
 	g_fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
 	if (g_fb < 0 || ioctl(g_fb, FBIOGET_VSCREENINFO, &g_var) != 0 ||
 	    ioctl(g_fb, FBIOGET_FSCREENINFO, &g_fix) != 0) {
