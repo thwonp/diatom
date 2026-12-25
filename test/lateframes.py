@@ -21,6 +21,7 @@ def env(name, busy, call, audio="dummy"):
                 STUBCORE_NAME=name, STUBCORE_BUSY_MS=str(busy), STUBCORE_CALL=str(call))
 
 def figures(out, call):
+    call = 1 if call == "uneven" else call
     n, secs = re.search(r"(\d+) frames in ([\d.]+)s", out).groups()
     g = lambda p: int(m.group(1)) if (m := re.search(p, out)) else 0
     return dict(speed=int(n) * call * FRAME / float(secs), left_out=g(r"(\d+) frame\(s\) not presented"),
@@ -64,6 +65,8 @@ for binary in sys.argv[2:]:
     check("PPSSPP: every picture shown", r["left_out"] == 0, say(r))
     r = play(binary, "PPSSPP", 2, 1, 240)
     check("PPSSPP at full speed, a frame a call: full speed", r["left_out"] == 0 and 0.985 < r["speed"] < 1.01, say(r))
+    r = play(binary, "PPSSPP", 2, "uneven", 480)
+    check("a frame a call, its sound uneven: full speed", r["left_out"] == 0 and 0.985 < r["speed"] < 1.02, say(r))
     for call in (2, 4):
         r = play(binary, "PPSSPP", 4 * call, call, 360 // call)
         check(f"{call} frames a call: every picture shown, full speed, no more, sound whole",

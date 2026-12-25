@@ -43,7 +43,8 @@
  * plorpos-3yv.75): a mic consumer that, unlike a DS game, always listens.
  *
  * STUBCORE_NAME=X calls itself X, STUBCORE_BUSY_MS=N spends N ms on each call, and STUBCORE_CALL=N covers N frames in a
- * call, one picture and the sound of all - PPSSPP with its frame skip on (TortOS plorpos-0spp.63).
+ * call, one picture and the sound of all - PPSSPP with its frame skip on (TortOS plorpos-0spp.63); =uneven: a frame a
+ * call, its sound in none of two calls and double in the next two, as Daxter.
  *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
@@ -499,12 +500,13 @@ void retro_run(void)
 	}
 	{
 		const char *busy = getenv("STUBCORE_BUSY_MS"), *call = getenv("STUBCORE_CALL");
+		static unsigned calls;
 
 		if (busy) {
 			struct timespec ts = { atoi(busy) / 1000, atoi(busy) % 1000 * 1000000L };
 			nanosleep(&ts, NULL);
 		}
-		for (int k = call ? atoi(call) : 1; k > 0; k--) audio_cb(audio, n);
+		for (int k = !call ? 1 : strcmp(call, "uneven") ? atoi(call) : (int)(calls++ & 2); k > 0; k--) audio_cb(audio, n);
 	}
 
 	frame++;

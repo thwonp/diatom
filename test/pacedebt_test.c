@@ -83,8 +83,21 @@ int main(void)
 	CHECK(!diatom_pace_late(30000, 15000, 12000, 3000, CLAIMED, 8000), "a wait for the sound queue is not core time");
 	CHECK(diatom_core_shows_late("PPSSPP") && !diatom_core_shows_late("ppsspp2") && !diatom_core_shows_late("arqGBA") && !diatom_core_shows_late(NULL),
 	      "PPSSPP alone shows every picture it draws");
-	CHECK(diatom_call_frames(735, 735.7) == 1 && diatom_call_frames(0, 735.7) == 1 && diatom_call_frames(1470, 735.7) == 2 &&
-	      diatom_call_frames(5880, 735.7) == 8 && diatom_call_frames(500, 0) == 1, "frames in a call, by its sound");
+	{
+		/* Daxter's sound with skip off and at 1, and Mega Man's at 1, as recorded on the Brick Pro. */
+		static const double dax[] = { 0, 2, 2, 0 }, dax1[] = { 3.83, 4.18, 3.91, 4.09 }, mm1[] = { 1.04, 2.96, 1.13, 2.87 };
+		diatom_calls off = { 0 }, two = { 0 }, four = { 0 };
+		bool one = true;
+		double n2 = 0, n4 = 0;
+
+		for (int i = 0; i < 64; i++) {
+			one = one && diatom_call_frames(&off, dax[i & 3] * 735.7, 735.7) == 1;
+			n4 = diatom_call_frames(&four, dax1[i & 3] * 735.7, 735.7);
+			n2 = diatom_call_frames(&two, mm1[i & 3] * 735.7, 735.7);
+		}
+		CHECK(one, "sound in every other pair of calls is a frame a call");
+		CHECK(n4 > 3.9 && n4 < 4.1 && n2 > 1.9 && n2 < 2.1, "frame skip's calls cover several");
+	}
 	printf(failures ? "FAILED\n" : "all ok\n");
 	return failures != 0;
 }

@@ -194,7 +194,12 @@ static size_t wait_for_room(const int16_t *f, size_t n)
 
 	if (g_state & (DIATOM_AUDIO_ST_REWIND | DIATOM_AUDIO_ST_FF) || g_capacity <= 0) return 0;
 	q_last = diatom_port_audio_queued();
-	if (q_last < (size_t)g_capacity) { g_sink_stuck = false; return 0; }
+	if (q_last < (size_t)g_capacity) {
+		g_sink_stuck = false;
+		/* Room since the write a moment ago: the rest was thrown away. Where the queue is the clock it is always this
+		 * full, so there the rest is written (a port with no sink reports 0 and still never waits). */
+		if (!g_paces || q_last < (size_t)g_capacity / 2) return 0;
+	}
 	if (g_sink_stuck) return 0;
 	while (took < n && waited < WAIT_MAX_US) {
 		nanosleep(&ts, NULL);

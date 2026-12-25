@@ -2038,7 +2038,8 @@ static int run_session_inner(const diatom_session *sn)
 	double pres_est_us = 5000.0;
 	int fs_run = 0;
 	bool show_late;       /* PPSSPP: the rule above does not apply (pacedebt.h) */
-	int  call_n = 1;      /* PPSSPP: frames of the game the last call covered, more than one with its frame skip on */
+	double call_n = 1;    /* PPSSPP: frames of the game a call covers, more than one with its frame skip on */
+	diatom_calls calls = { 0 };
 #ifdef DIATOM_PORT_FRAMESKIP
 	int  cs_run = 0;      /* frames in a row the core was told to skip drawing */
 	long cskipped = 0;
@@ -2087,6 +2088,7 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_port_vsync_default(g_geom_follow);
 	diatom_port_core_name(si.library_name);
 	show_late = diatom_core_shows_late(si.library_name);
+	diatom_audio_set_paces(false);   /* the last game's */
 	diatom_port_touch_core(g_geom_follow);
 
 	/* Most cores declare their options during core open, but not all: some
@@ -2458,7 +2460,7 @@ static int run_session_inner(const diatom_session *sn)
 			const uint64_t snd0 = show_late ? diatom_audio_in_samples() : 0;
 
 			core_run();   /* renders forward play */
-			if (show_late) call_n = diatom_call_frames((double)(diatom_audio_in_samples() - snd0) / 2, av.timing.sample_rate * frame_us / 1e6);
+			if (show_late) call_n = diatom_call_frames(&calls, (double)(diatom_audio_in_samples() - snd0) / 2, av.timing.sample_rate * frame_us / 1e6);
 			g_load_unshown = false;
 			if (!vlock) diatom_rewind_capture(g_core);   /* locked: after present, in the panel's slack (below) */
 			diatom_disk_tick(g_core);   /* a swapped disc's tray closes */
@@ -2913,7 +2915,7 @@ static int run_session_inner(const diatom_session *sn)
 			 * iteration sleeps to the panel's clock, kept absolute: a late one
 			 * is owed and the next ones repay it, as the unpaced clock does,
 			 * and more than four periods behind starts over (a resync). */
-			if (paced && call_n == 1) {
+			if (paced && call_n <= 1) {
 				uint64_t mark = now;   /* the next due time counts from here */
 				const bool waits = diatom_port_present_waits();
 
