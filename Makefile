@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-options check-statecompat check-rtc
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-lateframes check-options check-statecompat check-rtc
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -559,6 +559,18 @@ $(BUILD)/pacedebt-test: test/pacedebt_test.c src/pacedebt.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/pacedebt_test.c -lm
 .PHONY: check-pacedebt
+
+# Which cores have pictures left out when the loop is late, and the pace of a call that covers several frames (TortOS
+# plorpos-0spp.63): the stub core, slowed down, in Diatom built with the frame-skip rule - as an unpaced port, and as a
+# paced one whose present does not wait (the H700's GL window). Silent and headless, about 30 s.
+LATE_BIN  := build/late/diatom
+LATEP_BIN := build/latepaced/diatom
+check-lateframes: $(STUB)
+	@env -u MAKEFLAGS CFLAGS=-DDIATOM_PORT_FRAMESKIP $(MAKE) -s PORT=desktop BUILD=build/late $(LATE_BIN)
+	@env -u MAKEFLAGS CFLAGS="-DDIATOM_PORT_FRAMESKIP -DDIATOM_PORT_PACED" $(MAKE) -s PORT=desktop BUILD=build/latepaced \
+	   PORT_EXTRA_desktop=test/pacedport.c $(LATEP_BIN)
+	@python3 test/lateframes.py $(STUB) $(LATE_BIN) $(LATEP_BIN)
+.PHONY: check-lateframes
 
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -
 # Diatom paces to the core's frame rate, so 300 frames costs five seconds of

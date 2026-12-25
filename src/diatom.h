@@ -175,6 +175,7 @@ uint32_t diatom_env_take_menu(void);
 /* Rate control's reach: wide while the loop is locked to the panel's rate. */
 void diatom_audio_set_reach(bool wide);
 void diatom_audio_set_feedforward(double rel);
+void diatom_audio_set_paces(bool on);
 /* Tell GET_THROTTLE_STATE what the loop is doing; called every frame before the core runs. */
 void diatom_env_set_throttle(bool fast_forward, bool rewinding);
 /* Whether this frame will be shown, for GET_AUDIO_VIDEO_ENABLE; called every frame before the core runs. */

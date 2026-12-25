@@ -81,6 +81,10 @@ int main(void)
 	CHECK(diatom_pace_debt(1000, 5000, CLAIMED, true, 0) == 0, "waiting is not credit");
 	CHECK(diatom_pace_debt(30000, 20000, CLAIMED, false, 12000) == 0, "a wait for the sound queue: nothing owed");
 	CHECK(!diatom_pace_late(30000, 15000, 12000, 3000, CLAIMED, 8000), "a wait for the sound queue is not core time");
+	CHECK(diatom_core_shows_late("PPSSPP") && !diatom_core_shows_late("ppsspp2") && !diatom_core_shows_late("arqGBA") && !diatom_core_shows_late(NULL),
+	      "PPSSPP alone shows every picture it draws");
+	CHECK(diatom_call_frames(735, 735.7) == 1 && diatom_call_frames(0, 735.7) == 1 && diatom_call_frames(1470, 735.7) == 2 &&
+	      diatom_call_frames(5880, 735.7) == 8 && diatom_call_frames(500, 0) == 1, "frames in a call, by its sound");
 	printf(failures ? "FAILED\n" : "all ok\n");
 	return failures != 0;
 }

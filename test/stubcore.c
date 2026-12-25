@@ -42,6 +42,9 @@
  * frame, and at unload logs how many samples came and how loud (TortOS
  * plorpos-3yv.75): a mic consumer that, unlike a DS game, always listens.
  *
+ * STUBCORE_NAME=X calls itself X, STUBCORE_BUSY_MS=N spends N ms on each call, and STUBCORE_CALL=N covers N frames in a
+ * call, one picture and the sound of all - PPSSPP with its frame skip on (TortOS plorpos-0spp.63).
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -52,6 +55,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 #include "libretro.h"
 
@@ -136,7 +140,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info)
 {
 	memset(info, 0, sizeof *info);
-	info->library_name     = "diatom-stub";
+	info->library_name     = getenv("STUBCORE_NAME") ? getenv("STUBCORE_NAME") : "diatom-stub";
 	info->library_version  = "1";
 	info->valid_extensions = "stub";
 	info->need_fullpath    = false;
@@ -493,7 +497,15 @@ void retro_run(void)
 		phase += 2.0 * M_PI * 440.0 / RATE;
 		if (phase > 2.0 * M_PI) phase -= 2.0 * M_PI;
 	}
-	audio_cb(audio, n);
+	{
+		const char *busy = getenv("STUBCORE_BUSY_MS"), *call = getenv("STUBCORE_CALL");
+
+		if (busy) {
+			struct timespec ts = { atoi(busy) / 1000, atoi(busy) % 1000 * 1000000L };
+			nanosleep(&ts, NULL);
+		}
+		for (int k = call ? atoi(call) : 1; k > 0; k--) audio_cb(audio, n);
+	}
 
 	frame++;
 }

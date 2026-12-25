@@ -66,6 +66,10 @@ void diatom_audio_set_reach(bool wide) { g_adj_clamp = wide ? 3.0 : ADJ_CLAMP; }
  * fraction (+0.005 = the loop runs 0.5% fast), goes straight in instead of being learned by the integral over a minute. */
 static double g_ff;
 void diatom_audio_set_feedforward(double rel) { g_ff = rel / MAX_DEVIATION; }
+/* The sound queue is the loop's clock (a call of several frames, main.c): it stands full then, which must not be read as
+ * too much sound and answered by running fast. Making more when it runs low stays. */
+static bool g_paces;
+void diatom_audio_set_paces(bool on) { g_paces = on; }
 #define P_GAIN 1.0
 #define I_GAIN 0.002     /* per frame; deliberately slow, ~8s to full authority */
 
@@ -375,6 +379,7 @@ void diatom_audio_sync(void)
 	adjust = delta * P_GAIN + g_integral + g_ff;
 	if (adjust < -g_adj_clamp) adjust = -g_adj_clamp;
 	if (adjust >  g_adj_clamp) adjust =  g_adj_clamp;
+	if (g_paces && adjust > 0) adjust = 0;
 
 	/* Buffer filling up means we are producing too fast, so consume more source
 	 * per output frame - a larger ratio yields fewer output frames. */

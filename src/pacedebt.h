@@ -4,6 +4,7 @@
 #define DIATOM_PACEDEBT_H
 
 #include <stdbool.h>
+#include <string.h>
 
 /* The debt after an iteration of `per` us on a panel said to take `panel` us, never below 0 (waiting is not credit).
  *
@@ -30,6 +31,23 @@ static inline double diatom_pace_debt(double debt, double per, double panel, boo
 static inline bool diatom_pace_late(double debt, double core, double sound, double blit, double panel, double tol)
 {
 	return tol > 0 && (sound > 0 ? 0 : debt) + core - sound + blit - panel > tol;
+}
+
+/* PPSSPP, by its library_name: every picture it draws is shown (TortOS plorpos-0spp.63). Its slow games are slow in the
+ * core, so leaving out the blit won back a point of speed in fifty and cost two pictures in three; and with its frame
+ * skip on (plorpos-5usn) one call covers several frames, which looks late even at full speed. */
+static inline bool diatom_core_shows_late(const char *library_name)
+{
+	return library_name && !strcmp(library_name, "PPSSPP");
+}
+
+/* How many frames of the game a call covered, by the sound it made: `frames` of it, `per_frame` in one frame of the
+ * game. At least one: a call may make none. */
+static inline int diatom_call_frames(double frames, double per_frame)
+{
+	int n = per_frame > 0 ? (int)(frames / per_frame + 0.5) : 1;
+
+	return n > 1 ? n : 1;
 }
 
 #endif
