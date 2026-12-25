@@ -507,6 +507,32 @@ send("SETDISC\tindex=2"); check("an image the game does not have is refused, and
       drain(), ["ERROR\tcode=bad_disc\tmsg=2",
                 "DISC\tindex=1\tcount=2\ttray=closed\tlabel=Stub Disc 2"])
 
+# A swap forgets the rewind history but keeps the speed the launcher sent
+# after RUN: it sends it once, so the default (Off on every handheld) would
+# hold until the next launch (TortOS plorpos-lxzb.38).
+send("SETREWINDSPEED\tevery=5"); check("a rewind speed is taken", drain(), ["REWINDSPEED\tevery=5"])
+send("SETDISC\tindex=0"); drain()
+send("REWINDSPEED"); check("and it outlives a disc swap", drain(), ["REWINDSPEED\tevery=5"])
+
+# Reset, as the menu sends it (paused): rewind must not step back into the
+# game from before it. The stub's state is its frame number, which Reset
+# zeroes; 3 s of play is well past 100 frames.
+def saved_frame(path):
+    send(f"SAVE\tpath={path}"); drain(1.0)
+    raw = pathlib.Path(path).read_bytes()   # LZ4 of a few bytes: one token, then literals
+    return int.from_bytes(raw[113:], "little")
+
+send("SETREWINDSPEED\tevery=1"); drain()
+time.sleep(3.0)
+before_reset = saved_frame(f"{tmp}/before.state")
+send("PAUSE"); drain()
+# In one write, so no frame runs between the Reset and the rewind.
+send("RESET\nRESUME\nSETREWIND\ton=1"); drain()
+after_reset = saved_frame(f"{tmp}/after.state")
+send("SETREWIND\ton=0"); drain()
+check_that("rewind does not step back past a Reset",
+           before_reset > 100 and after_reset < 100, [before_reset, after_reset])
+
 got = stop()
 check_that("the game still ends normally after all that",
            any(l.startswith("EXIT") for l in got), got)

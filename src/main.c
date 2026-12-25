@@ -1139,14 +1139,20 @@ static bool g_ff_quieted_us;
 /* Every load the player asks for while a game runs: the Quick Load hotkey and
  * the launcher's LOAD. Rewind does not step back past a load that worked; a
  * refused one leaves the machine, and so the history, as it was. */
-static bool g_load_unshown;   /* a load worked and no frame has run since */
+static bool g_load_unshown;   /* a load or Reset worked and no frame has run since */
+
+/* The game is somewhere else now: rewind starts again from there. */
+static void forget_history(void)
+{
+	diatom_rewind_clear();
+	g_load_unshown = true;
+}
 
 static bool load_state(const char *path)
 {
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
 	if (!diatom_state_load(g_core, path)) return false;
-	diatom_rewind_clear();
-	g_load_unshown = true;
+	forget_history();
 	return true;
 }
 
@@ -1302,6 +1308,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			g_core->reset();
 			/* Same reason as a state load, one step further: the game is
 			 * back at the title screen and nothing in progress survived. */
+			forget_history();
 			diatom_cheevos_runtime_reset();
 			diatom_proto_send("RESETDONE");
 			break;
@@ -1874,8 +1881,11 @@ static void disc_set(const diatom_msg *m)
 		diatom_proto_send("ERROR\tcode=bad_disc\tmsg=%d", m->index);
 	} else {
 		/* Rewinding across the swap would restore the old disc's RAM with
-		 * the new disc in the drive. History starts again here. */
-		diatom_rewind_reset(g_core);
+		 * the new disc in the drive. History starts again here. Cleared,
+		 * not reset: reset puts the player's rewind speed back to the
+		 * build's default, Off on the handhelds, and the launcher sends
+		 * it only after RUN (TortOS plorpos-lxzb.38). */
+		diatom_rewind_clear();
 		g_rewind_active = false;
 	}
 	disc_emit();
@@ -2677,6 +2687,7 @@ static int run_session_inner(const diatom_session *sn)
 				/* Same reason as a state load, one step further: the game
 				 * is back at the title screen and nothing in progress
 				 * survived. */
+				forget_history();
 				diatom_cheevos_runtime_reset();
 				diatom_proto_send("RESETDONE");
 				break;
