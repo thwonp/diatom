@@ -187,6 +187,7 @@ static void parse_line(char *line, diatom_msg *out)
 	else if (!strcmp(field, "OVERLAY"))    out->kind = DIATOM_MSG_OVERLAY;
 	else if (!strcmp(field, "CHEEVOS"))    out->kind = DIATOM_MSG_CHEEVOS;
 	else if (!strcmp(field, "SETCHEEVOS")) out->kind = DIATOM_MSG_SETCHEEVOS;
+	else if (!strcmp(field, "CHEATS"))     out->kind = DIATOM_MSG_CHEATS;
 	else if (!strcmp(field, "SETCHEATS"))  out->kind = DIATOM_MSG_SETCHEATS;
 	else if (!strcmp(field, "AUDIO"))      out->kind = DIATOM_MSG_AUDIO;
 	else if (!strcmp(field, "SETAUDIO"))   out->kind = DIATOM_MSG_SETAUDIO;

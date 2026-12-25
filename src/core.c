@@ -108,6 +108,7 @@ bool diatom_core_open(diatom_core *c, const char *path)
 	/* Not worth refusing a core over: without them it takes no codes. */
 	*(void **)&c->cheat_reset = dlsym(c->handle, "retro_cheat_reset");
 	*(void **)&c->cheat_set   = dlsym(c->handle, "retro_cheat_set");
+	*(void **)&c->cheat_failed = dlsym(c->handle, "retro_cheat_failed");
 
 	return true;
 }

@@ -1919,15 +1919,14 @@ static bool state_plane_msg(const diatom_msg *m)
 		diatom_cheevos_load(m->path);
 		diatom_cheevos_emit();
 		return true;
-	case DIATOM_MSG_SETCHEATS: {
+	case DIATOM_MSG_CHEATS: diatom_cheats_emit(g_core); return true;
+	case DIATOM_MSG_SETCHEATS:
 		/* Answered with the count, so a launcher can tell a list that is on
 		 * from a file that would not open. */
-		int n = diatom_cheats_load(g_core, m->path);
-
-		if (n < 0) diatom_proto_send("ERROR\tcode=bad_cheats\tmsg=%s", m->path);
-		else       diatom_proto_send("CHEATS\tcount=%d", n);
+		if (diatom_cheats_load(g_core, m->path) < 0)
+			diatom_proto_send("ERROR\tcode=bad_cheats\tmsg=%s", m->path);
+		else diatom_cheats_emit(g_core);
 		return true;
-	}
 	case DIATOM_MSG_SPEED:
 		diatom_proto_send("SPEED\tspeed=%d", g_ff_speed);
 		return true;

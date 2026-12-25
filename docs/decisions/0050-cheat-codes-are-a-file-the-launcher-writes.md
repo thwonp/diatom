@@ -22,6 +22,7 @@ string a line, and names it:
 |---|---|
 | `RUN … cheats=<file>` | on from the start |
 | `SETCHEATS path=<file>` | replaces the list, in the menu or in play; an empty path is none. Answered `CHEATS count=<n>` or `ERROR code=bad_cheats` |
+| `CHEATS` | the same `CHEATS count=<n>`, with `failed=<i>,<j>` if the core turned codes off over an error in them (counted from 0, in the file's order) |
 
 A path, as `cheevos=` is (ADR-0026): PSP codes run past 15 KB.
 
@@ -35,6 +36,9 @@ With no code on, and none given before, the core is never called.
 
 ## Consequences
 
+- Only a core with `retro_cheat_failed(index)` can say a code failed. That is no
+  libretro call: our fake-08 has it, whose codes are lines of Lua that players
+  write (TortOS `mk/patches/fake08-cheats.patch`).
 - PPSSPP needs its own `ppsspp_cheats` option on, and boots over many frames;
   `cheats.c` handles both.
 - There is no hardcore mode here to protect (achievements are reported as

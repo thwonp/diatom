@@ -102,6 +102,15 @@ send(f"SETCHEATS\tpath={two}", "CHEATS", "ERROR"); calls()
 stop()
 check("the core is cleared before the game is unloaded", calls(), ["clear", "UNLOAD"])
 
+run("\tcheats=" + put("failing", "SXIOPO\nbad one\n7E0DBF09\nbad two\n"))
+check("CHEATS says which codes the core turned off", send("CHEATS", "CHEATS", "ERROR"), "CHEATS\tcount=4\tfailed=1,3")
+check("and so does the answer to a new list", send("SETCHEATS\tpath=" + put("f2", "bad\n"), "CHEATS", "ERROR"),
+      "CHEATS\tcount=1\tfailed=0")
+send("SETCHEATS\tpath=", "CHEATS", "ERROR")
+check("none on, none failed", send("CHEATS", "CHEATS", "ERROR"), "CHEATS\tcount=0")
+stop()
+calls()
+
 # The same resident core, the next game: nothing of the last one's.
 run()
 send("RESET", "RESETDONE")

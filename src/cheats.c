@@ -15,6 +15,7 @@
 
 static char **g_code;
 static int    g_n;
+static int    g_pokes;   /* lines of the file that pokes.c took */
 static bool   g_given;   /* the core holds codes of ours */
 static bool   g_waiting; /* codes to give once the core has booted */
 
@@ -23,7 +24,7 @@ static void forget(void)
 	for (int i = 0; i < g_n; i++) free(g_code[i]);
 	free(g_code);
 	g_code = NULL;
-	g_n = 0;
+	g_n = g_pokes = 0;
 	diatom_pokes_clear();
 }
 
@@ -77,7 +78,7 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 	size_t cap = 0;
 	ssize_t len;
 	FILE *f = NULL;
-	int rc = 0, pokes = 0;
+	int rc = 0;
 
 	diatom_cheats_lift(c);
 	forget();
@@ -91,7 +92,7 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 		while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
 		if (!len) continue;
 		if (!strncmp(line, DIATOM_POKE, strlen(DIATOM_POKE))) {
-			pokes += diatom_pokes_add(line);
+			g_pokes += diatom_pokes_add(line);
 			continue;
 		}
 		more = realloc(g_code, (size_t)(g_n + 1) * sizeof *g_code);
@@ -103,8 +104,19 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 	free(line);
 	if (f) fclose(f);
 	diatom_cheats_apply(c);
-	if (g_n || pokes) fprintf(stderr, "diatom: cheats: %d codes on\n", g_n + pokes);
-	return rc ? rc : g_n + pokes;
+	if (g_n || g_pokes) fprintf(stderr, "diatom: cheats: %d codes on\n", g_n + g_pokes);
+	return rc ? rc : g_n + g_pokes;
+}
+
+void diatom_cheats_emit(diatom_core *c)
+{
+	char failed[512] = "";
+	int at = 0;
+
+	for (int i = 0; g_given && c->cheat_failed && i < g_n && at < (int)sizeof failed - 16; i++)
+		if (c->cheat_failed((unsigned)i))
+			at += snprintf(failed + at, sizeof failed - (size_t)at, "%s%d", at ? "," : "\tfailed=", i);
+	diatom_proto_send("CHEATS\tcount=%d%s", g_n + g_pokes, failed);
 }
 
 void diatom_cheats_drop(diatom_core *c)
