@@ -41,6 +41,7 @@ typedef struct {
 	/* The bytes handed to retro_load_game, held until retro_unload_game. NULL
 	 * for a need_fullpath core. See diatom_core_start. */
 	void       *content;
+	size_t      content_len;
 	/* What THIS core declared for its frames, kept because it will not say
 	 * again. See diatom_env_pixfmt_settle. */
 	diatom_pixfmt pixfmt;
