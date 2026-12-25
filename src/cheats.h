@@ -23,7 +23,8 @@ int diatom_cheats_load(diatom_core *c, const char *path);
 void diatom_cheats_lift(diatom_core *c);
 void diatom_cheats_apply(diatom_core *c);
 
-/* Once a frame: a core that was still booting gets its codes when it is up. */
+/* Once a frame: a core that was still booting gets its codes when it is up,
+ * and what writes memory itself does (pokes.h). */
 void diatom_cheats_tick(diatom_core *c);
 
 /* The game is ending: nothing stays in a core that outlives it (ADR-0006).

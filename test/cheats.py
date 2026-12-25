@@ -10,9 +10,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = f"{ROOT}/build/desktop/stubcore.so"
 tmpd = tempfile.TemporaryDirectory(prefix="diatom-cheats-")
 T = tmpd.name
-LOG, SOCK = f"{T}/log", f"{T}/sock"
+LOG, SOCK, RAM = f"{T}/log", f"{T}/sock", f"{T}/ram"
 ENV = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
-           SDL_AUDIODRIVER="dummy", STUBCORE_CHEATLOG=LOG)
+           SDL_AUDIODRIVER="dummy", STUBCORE_CHEATLOG=LOG, STUBCORE_RAM=RAM, STUBCORE_MAP="1")
 p = subprocess.Popen([f"{ROOT}/build/desktop/diatom", "--socket", SOCK, "--save", T],
                      env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 atexit.register(p.kill)
@@ -114,6 +114,43 @@ send("PAUSE", "PAUSED")
 check("while paused", send(f"SETCHEATS\tpath={two}", "CHEATS", "ERROR"), "CHEATS\tcount=2")
 s.sendall(b"RESUME\n"); send("CHEEVOS", "CHEEVOS")
 check("takes effect at once", calls(), A)
+stop()
+calls()
+
+# Lines that write memory (plorpos-4k08.1). The core's map: its last 8 bytes
+# first, then its first 8; the 16 before them are not the game's.
+def ram(want):
+    """The game's 16 bytes as a frame finds them, once they are `want` or a second is over."""
+    for _ in range(50):
+        with open(RAM) as f: got = f.read()
+        if got == want: break
+        time.sleep(0.02)
+    return got
+def poke(a, v, t=1): return f"@poke {t} 3 0 {a} {v} 1 1 0 0\n"
+none, on = "00" * 16, "0000000000000000" + "2a00000000000000"
+one = put("one", poke(0, 42) + poke(16, 9) + "@poke 1 9 0 0 1 1 1 0 0\n")
+run()
+check("memory: untouched with none on", ram(none), none)
+got = send(f"SETCHEATS\tpath={one}", "CHEATS", "ERROR")
+check("a line it cannot do is not counted", got, "CHEATS\tcount=2")
+check("written into the core's first region, and nowhere past its last", ram(on), on)
+calls()
+send("RESET", "RESETDONE")
+check("again after a reset", ram(on), on)
+send(f"LOAD\tpath={state}", "LOADED", "ERROR")
+check("again after a state load", ram(on), on)
+check("and the core heard of no code", calls(), ["RESET", "LOAD"])
+send("SETCHEATS\tpath=", "CHEATS", "ERROR"); send("RESET", "RESETDONE")
+check("off is off", ram(none), none)
+send("SETCHEATS\tpath=" + put("mix", "SXIOPO\n" + poke(0, 42)), "CHEATS", "ERROR")
+check("beside a code of the core's own", (ram(on), calls()), (on, ["RESET", "clear", "0 1 SXIOPO"]))
+stop()
+run()
+send("CHEEVOS", "CHEEVOS"); time.sleep(0.2)
+check("and none of it in the next game", ram(none), none)
+stop()
+run(f"\tcheats={one}")
+check("on from RUN", ram(on), on)
 stop()
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

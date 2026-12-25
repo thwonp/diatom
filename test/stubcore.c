@@ -50,6 +50,11 @@
  *
  * STUBCORE_CHEATLOG=FILE appends each cheat call, load, reset and unload to FILE.
  *
+ * STUBCORE_RAM=FILE writes sysram[16..31] to FILE as each frame begins, and has a
+ * state load and a reset put zeros there, as if from before any cheat. With
+ * STUBCORE_MAP=1 too, those 16 bytes are declared as a memory map: the last 8
+ * first, then the first 8.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -251,6 +256,41 @@ static unsigned long long mic_n;
 static int mic_peak;
 static double mic_sq;
 
+static uint8_t sysram[256];
+
+static void ram_declare(void)
+{
+	static struct retro_memory_descriptor d[3];
+	static struct retro_memory_map map = { d, 3 };
+
+	if (!env || !getenv("STUBCORE_MAP")) return;
+	d[0].ptr = sysram;                                    /* not the game's RAM */
+	d[0].len = 16;
+	d[1].flags = d[2].flags = RETRO_MEMDESC_SYSTEM_RAM;
+	d[1].ptr = d[2].ptr = sysram;
+	d[1].offset = 24;
+	d[2].offset = 16;
+	d[1].len = d[2].len = 8;
+	env(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+}
+
+static void ram_dump(void)
+{
+	const char *path = getenv("STUBCORE_RAM");
+	char tmp[1024];
+	FILE *f;
+	int i;
+
+	if (!path) return;
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	if (!(f = fopen(tmp, "w"))) return;
+	for (i = 16; i < 32; i++) fprintf(f, "%02x", sysram[i]);
+	fclose(f);
+	rename(tmp, path);
+}
+
+static void ram_old(void) { if (getenv("STUBCORE_RAM")) memset(sysram + 16, 0, 16); }
+
 bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
@@ -263,6 +303,8 @@ bool retro_load_game(const struct retro_game_info *game)
 	frame = 0;
 	disc_index = 0;
 	disc_ejected = false;
+	ram_old();
+	ram_declare();
 	/* Offered by every real core and discarded by Diatom until ADR-0020. The
 	 * port-1 entry is here so the "port 0 only" filter has something to
 	 * exclude rather than being untested. */
@@ -340,7 +382,7 @@ size_t retro_serialize_size(void) { return sizeof frame; }
 bool retro_serialize(void *d, size_t n)
 { if (n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
 bool retro_unserialize(const void *d, size_t n)
-{ cheat_log("LOAD\n"); if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
+{ cheat_log("LOAD\n"); ram_old(); if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
 
 /* A block of "system RAM", so the achievement path (ADR-0025, ADR-0026) has
  * something real to read. Deliberately predictable: an achievement condition
@@ -356,8 +398,6 @@ bool retro_unserialize(const void *d, size_t n)
  *
  * Only SYSTEM_RAM. Exposing SAVE_RAM would make the frontend start writing
  * .srm files for a core that has nothing to save. */
-static uint8_t sysram[256];
-
 static void sysram_tick(void)
 {
 	sysram[0] = (uint8_t)(frame & 0xff);
@@ -382,7 +422,7 @@ size_t retro_get_memory_size(unsigned id)
 		return getenv("STUBCORE_SRAM") ? sizeof sram : 0;
 	return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof sysram : 0;
 }
-void retro_reset(void) { frame = 0; cheat_log("RESET\n"); }
+void retro_reset(void) { frame = 0; ram_old(); cheat_log("RESET\n"); }
 void retro_cheat_reset(void) { cheat_log("clear\n"); }
 void retro_cheat_set(unsigned i, bool e, const char *c)
 { cheat_log("%u %d %s\n", i, e, c); }
@@ -400,6 +440,7 @@ void retro_run(void)
 	int16_t held;
 
 	mic_frame();
+	ram_dump();
 	/* Die from inside retro_run, on a frame late enough that RUNNING has long
 	 * gone out and the frontend is in its steady loop. Doing it on frame 0
 	 * would land during the warmup and prove less. */

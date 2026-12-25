@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "cheats.h"
+#include "pokes.h"
 
 /* A launcher sends what a person switched on by hand; this only bounds a file
  * that is not one of its. */
@@ -23,6 +24,7 @@ static void forget(void)
 	free(g_code);
 	g_code = NULL;
 	g_n = 0;
+	diatom_pokes_clear();
 }
 
 static bool usable(const diatom_core *c)
@@ -66,6 +68,7 @@ void diatom_cheats_apply(diatom_core *c)
 void diatom_cheats_tick(diatom_core *c)
 {
 	if (g_waiting) diatom_cheats_apply(c);
+	diatom_pokes_frame(c);
 }
 
 int diatom_cheats_load(diatom_core *c, const char *path)
@@ -74,7 +77,7 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 	size_t cap = 0;
 	ssize_t len;
 	FILE *f = NULL;
-	int rc = 0;
+	int rc = 0, pokes = 0;
 
 	diatom_cheats_lift(c);
 	forget();
@@ -87,6 +90,10 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 
 		while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
 		if (!len) continue;
+		if (!strncmp(line, DIATOM_POKE, strlen(DIATOM_POKE))) {
+			pokes += diatom_pokes_add(line);
+			continue;
+		}
 		more = realloc(g_code, (size_t)(g_n + 1) * sizeof *g_code);
 		if (!more) break;
 		g_code = more;
@@ -96,8 +103,8 @@ int diatom_cheats_load(diatom_core *c, const char *path)
 	free(line);
 	if (f) fclose(f);
 	diatom_cheats_apply(c);
-	if (g_n) fprintf(stderr, "diatom: cheats: %d codes on\n", g_n);
-	return rc ? rc : g_n;
+	if (g_n || pokes) fprintf(stderr, "diatom: cheats: %d codes on\n", g_n + pokes);
+	return rc ? rc : g_n + pokes;
 }
 
 void diatom_cheats_drop(diatom_core *c)

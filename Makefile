@@ -46,7 +46,7 @@ PORT_EXTRA_rotate := port/gkd_gl.c
 # The RG DS runs ROCKNIX as the GKD does: the same port file.
 PORT_SRC_rgds    := port/gkd.c
 PORT_EXTRA_rgds  := port/gkd_gl.c
-SRC   := src/main.c src/cheats.c src/cheevos.c src/core.c src/env.c src/scale.c src/audio.c src/save.c src/proto.c src/options.c src/zip.c src/rewind.c src/hotkeys.c src/stylus.c src/dpadstick.c src/shot.c $(or $(PORT_SRC_$(PORT)),port/$(PORT).c) $(PORT_EXTRA_$(PORT))
+SRC   := src/main.c src/cheats.c src/pokes.c src/cheevos.c src/core.c src/env.c src/scale.c src/audio.c src/save.c src/proto.c src/options.c src/zip.c src/rewind.c src/hotkeys.c src/stylus.c src/dpadstick.c src/shot.c $(or $(PORT_SRC_$(PORT)),port/$(PORT).c) $(PORT_EXTRA_$(PORT))
 OBJ   := $(SRC:%.c=$(BUILD)/%.o)
 BIN   := $(BUILD)/diatom
 CONFORM := $(BUILD)/diatom-conform
@@ -617,8 +617,14 @@ check-stateplane: $(BIN) $(STUB)
 	@python3 test/stateplane.py
 
 # Cheat codes: what reaches the core, when, and that nothing does with none on.
-check-cheats: $(BIN) $(STUB)
+check-cheats: $(BIN) $(STUB) $(BUILD)/pokes-test
+	@./$(BUILD)/pokes-test
 	@python3 test/cheats.py
+
+$(BUILD)/pokes-test: test/pokes_test.c src/pokes.c src/pokes.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu11 -Wall -Wextra -O1 -g $(SAN_AU) -fno-sanitize-recover=all \
+	      -Iinclude -Isrc -o $@ test/pokes_test.c src/pokes.c
 
 # The port's audio contract: falls back, is idempotent, and ALWAYS returns.
 # The last one is the reason this exists - a close that joins a stuck audio

@@ -27,6 +27,7 @@
 
 #include "cheats.h"
 #include "cheevos.h"
+#include "pokes.h"
 #include "diatom.h"
 
 static bool bind_sym(void *h, void *slot, const char *name)
@@ -352,6 +353,7 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 	 * on every load, and a pointer kept from the previous game points into
 	 * memory that core has since freed - ADR-0025. */
 	diatom_cheevos_reset();
+	diatom_pokes_reset();
 	/* Same reason, one declaration further: forget the last game's pixel
 	 * format so this load's silence can be told from its agreement. */
 	diatom_env_pixfmt_begin();

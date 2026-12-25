@@ -99,3 +99,4 @@ never started.
 | [0048](0048-the-vsync-lock-is-not-on-by-default-beyond-pokedaisy.md) | The vsync lock is not on by default for cores other than PokeDaisy | Accepted (Flip: superseded by 0049) |
 | [0049](0049-the-flip-retimes-its-panel-and-locks-every-core.md) | On the Miyoo Mini Flip, retime the panel to the core and lock every core to it | Accepted |
 | [0050](0050-cheat-codes-are-a-file-the-launcher-writes.md) | Cheat codes are a file the launcher writes | Accepted |
+| [0051](0051-cheats-that-write-memory.md) | Cheats that write memory are lines in the same file | Accepted |
