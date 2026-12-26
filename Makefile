@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -498,6 +498,17 @@ $(BUILD)/rtc-test: test/rtc_test.c src/rtcfile.h src/save.c src/diatom.h $(LZ4_D
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/rtc_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-rtc
+
+# An MBC2 cartridge's save in the other cores' layout is converted, every other save is not (TortOS
+# plorpos-8ans). With core.c, for a zipped ROM's header. Host compiler.
+check-mbc2: $(BUILD)/mbc2-test
+	@./$(BUILD)/mbc2-test
+
+$(BUILD)/mbc2-test: test/mbc2_test.c src/save.c src/core.c src/zip.c src/diatom.h $(LZ4_DIR)/lz4.c
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/mbc2_test.c src/save.c src/core.c src/zip.c $(LZ4_DIR)/lz4.c -lpthread -ldl -lm
+.PHONY: check-mbc2
 
 check-options: $(BUILD)/options-test
 	@./$(BUILD)/options-test
