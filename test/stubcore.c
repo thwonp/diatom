@@ -301,7 +301,8 @@ static void psp_read(void);
 bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
-	(void)game;                                  /* content is optional here */
+	/* Content is optional here; one named refuse* is refused. */
+	if (game && game->path && strstr(game->path, "/refuse")) return false;
 	crash_configure();
 	/* A new game starts at frame zero. The core is resident across games
 	 * (ADR-0006), so without this the counter carries over and every fixture

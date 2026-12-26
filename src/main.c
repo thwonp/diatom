@@ -2184,6 +2184,7 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_cheevos_set_console((unsigned)sn->console);
 
 	if (!diatom_core_start(g_core, sn->rom, sn->disc)) {
+		diatom_saving_hold();   /* as at the EXIT: this process may be about to go */
 		/* Say the firmware was found, so a launcher that reports this does not
 		 * send someone hunting for a BIOS they already have. */
 		if (sn->firmware && *sn->firmware)
