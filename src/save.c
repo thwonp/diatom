@@ -196,7 +196,7 @@ void diatom_save_crash_wait(void)
 static bool write_file(const char *path, const void *data, size_t n)
 {
 	char tmp[1088];
-	int  fd;
+	int  fd, e;
 
 	snprintf(tmp, sizeof tmp, "%s.tmp", path);
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -210,8 +210,16 @@ static bool write_file(const char *path, const void *data, size_t n)
 		unlink(tmp);
 		return false;
 	}
-	fsync(fd);
-	close(fd);
+	/* A card can say only here that the bytes did not arrive. EINVAL is a
+	 * filesystem that has no fsync. */
+	while ((e = fsync(fd)) != 0 && errno == EINTR) ;
+	e = e != 0 && errno != EINVAL ? errno : 0;
+	if (close(fd) != 0 && errno != EINTR && !e) e = errno;
+	if (e) {
+		logf_(DIATOM_LOG_ERROR, "save: sync %s: %s", tmp, strerror(e));
+		unlink(tmp);
+		return false;
+	}
 	if (replace_file_sync(tmp, path) != 0) {
 		logf_(DIATOM_LOG_ERROR, "save: rename %s: %s", path, strerror(errno));
 		unlink(tmp);
