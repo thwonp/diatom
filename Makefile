@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-options check-statecompat check-rtc
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -499,6 +499,17 @@ $(BUILD)/rtc-test: test/rtc_test.c src/rtcfile.h src/save.c src/diatom.h $(LZ4_D
 	   -fno-sanitize-recover=all -o $@ test/rtc_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-rtc
 
+# An MBC2 cartridge's save in the other cores' layout is converted, every other save is not (TortOS
+# plorpos-8ans). With core.c, for a zipped ROM's header. Host compiler.
+check-mbc2: $(BUILD)/mbc2-test
+	@./$(BUILD)/mbc2-test
+
+$(BUILD)/mbc2-test: test/mbc2_test.c src/save.c src/core.c src/zip.c src/diatom.h $(LZ4_DIR)/lz4.c
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/mbc2_test.c src/save.c src/core.c src/zip.c $(LZ4_DIR)/lz4.c -lpthread -ldl -lm
+.PHONY: check-mbc2
+
 check-options: $(BUILD)/options-test
 	@./$(BUILD)/options-test
 
@@ -559,6 +570,28 @@ $(BUILD)/pacedebt-test: test/pacedebt_test.c src/pacedebt.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/pacedebt_test.c -lm
 .PHONY: check-pacedebt
+
+# Rate control once PPSSPP's frame skip is turned off (TortOS plorpos-5usn), on simulated time. Host compiler.
+check-audiopace: $(BUILD)/audiopace-test
+	@./$(BUILD)/audiopace-test
+
+$(BUILD)/audiopace-test: test/audiopace_test.c src/audio.c src/diatom.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/audiopace_test.c -lm
+.PHONY: check-audiopace
+
+# Which cores have pictures left out when the loop is late, and the pace of a call that covers several frames (TortOS
+# plorpos-0spp.63): the stub core, slowed down, in Diatom built with the frame-skip rule - as an unpaced port, and as a
+# paced one whose present does not wait (the H700's GL window). Silent and headless, about 30 s.
+LATE_BIN  := build/late/diatom
+LATEP_BIN := build/latepaced/diatom
+check-lateframes: $(STUB)
+	@env -u MAKEFLAGS CFLAGS=-DDIATOM_PORT_FRAMESKIP $(MAKE) -s PORT=desktop BUILD=build/late $(LATE_BIN)
+	@env -u MAKEFLAGS CFLAGS="-DDIATOM_PORT_FRAMESKIP -DDIATOM_PORT_PACED" $(MAKE) -s PORT=desktop BUILD=build/latepaced \
+	   PORT_EXTRA_desktop=test/pacedport.c $(LATEP_BIN)
+	@python3 test/lateframes.py $(STUB) $(LATE_BIN) $(LATEP_BIN)
+.PHONY: check-lateframes
 
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -
 # Diatom paces to the core's frame rate, so 300 frames costs five seconds of

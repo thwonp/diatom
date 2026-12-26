@@ -4,6 +4,7 @@
 #define DIATOM_PACEDEBT_H
 
 #include <stdbool.h>
+#include <string.h>
 
 /* The debt after an iteration of `per` us on a panel said to take `panel` us, never below 0 (waiting is not credit).
  *
@@ -30,6 +31,28 @@ static inline double diatom_pace_debt(double debt, double per, double panel, boo
 static inline bool diatom_pace_late(double debt, double core, double sound, double blit, double panel, double tol)
 {
 	return tol > 0 && (sound > 0 ? 0 : debt) + core - sound + blit - panel > tol;
+}
+
+/* PPSSPP, by its library_name: every picture it draws is shown (TortOS plorpos-0spp.63). Its slow games are slow in the
+ * core, so leaving out the blit won back a point of speed in fifty and cost two pictures in three; and with its frame
+ * skip on (plorpos-5usn) one call covers several frames, which looks late even at full speed. */
+static inline bool diatom_core_shows_late(const char *library_name)
+{
+	return library_name && !strcmp(library_name, "PPSSPP");
+}
+
+/* How many frames of the game a call covers, by the sound it makes: `made` of it in this call, `per_frame` in one frame of
+ * the game, averaged over eight calls. One call says nothing: Daxter without frame skip makes none in one and two frames'
+ * in the next, and counting that as two ran it at three quarters of its speed. Below 1.5 it is one. */
+typedef struct { double f[8]; unsigned i; } diatom_calls;
+
+static inline double diatom_call_frames(diatom_calls *c, double made, double per_frame)
+{
+	double sum = 0;
+
+	c->f[c->i++ & 7] = per_frame > 0 ? made / per_frame : 1;
+	for (int k = 0; k < 8; k++) sum += c->f[k];
+	return sum < 12 ? 1 : sum / 8;
 }
 
 #endif

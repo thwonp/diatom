@@ -66,6 +66,10 @@ void diatom_audio_set_reach(bool wide) { g_adj_clamp = wide ? 3.0 : ADJ_CLAMP; }
  * fraction (+0.005 = the loop runs 0.5% fast), goes straight in instead of being learned by the integral over a minute. */
 static double g_ff;
 void diatom_audio_set_feedforward(double rel) { g_ff = rel / MAX_DEVIATION; }
+/* The sound queue is the loop's clock (a call of several frames, main.c): it stands full then, which must not be read as
+ * too much sound and answered by running fast. Making more when it runs low stays. */
+static bool g_paces;
+void diatom_audio_set_paces(bool on) { g_paces = on; }
 #define P_GAIN 1.0
 #define I_GAIN 0.002     /* per frame; deliberately slow, ~8s to full authority */
 
@@ -190,7 +194,12 @@ static size_t wait_for_room(const int16_t *f, size_t n)
 
 	if (g_state & (DIATOM_AUDIO_ST_REWIND | DIATOM_AUDIO_ST_FF) || g_capacity <= 0) return 0;
 	q_last = diatom_port_audio_queued();
-	if (q_last < (size_t)g_capacity) { g_sink_stuck = false; return 0; }
+	if (q_last < (size_t)g_capacity) {
+		g_sink_stuck = false;
+		/* Room since the write a moment ago: the rest was thrown away. Where the queue is the clock it is always this
+		 * full, so there the rest is written (a port with no sink reports 0 and still never waits). */
+		if (!g_paces || q_last < (size_t)g_capacity / 2) return 0;
+	}
 	if (g_sink_stuck) return 0;
 	while (took < n && waited < WAIT_MAX_US) {
 		nanosleep(&ts, NULL);
@@ -367,14 +376,18 @@ void diatom_audio_sync(void)
 	 * steady-state error to zero.
 	 *
 	 * The integral is clamped rather than left to wind up: without that, a long
-	 * stall banks correction that then overshoots for just as long. */
-	g_integral += delta * I_GAIN;
+	 * stall banks correction that then overshoots for just as long.
+	 *
+	 * Where the queue is the clock, full means nothing and is not learned: kept, it made too little sound for a minute
+	 * once frame skip was turned off. It still undoes what a low queue taught. */
+	if (!g_paces || delta < 0 || g_integral < 0) g_integral += delta * I_GAIN;
 	if (g_integral < -g_adj_clamp) g_integral = -g_adj_clamp;
 	if (g_integral >  g_adj_clamp) g_integral =  g_adj_clamp;
 
 	adjust = delta * P_GAIN + g_integral + g_ff;
 	if (adjust < -g_adj_clamp) adjust = -g_adj_clamp;
 	if (adjust >  g_adj_clamp) adjust =  g_adj_clamp;
+	if (g_paces && adjust > 0) adjust = 0;
 
 	/* Buffer filling up means we are producing too fast, so consume more source
 	 * per output frame - a larger ratio yields fewer output frames. */

@@ -41,6 +41,7 @@ typedef struct {
 	/* The bytes handed to retro_load_game, held until retro_unload_game. NULL
 	 * for a need_fullpath core. See diatom_core_start. */
 	void       *content;
+	size_t      content_len;
 	/* What THIS core declared for its frames, kept because it will not say
 	 * again. See diatom_env_pixfmt_settle. */
 	diatom_pixfmt pixfmt;
@@ -175,6 +176,7 @@ uint32_t diatom_env_take_menu(void);
 /* Rate control's reach: wide while the loop is locked to the panel's rate. */
 void diatom_audio_set_reach(bool wide);
 void diatom_audio_set_feedforward(double rel);
+void diatom_audio_set_paces(bool on);
 /* Tell GET_THROTTLE_STATE what the loop is doing; called every frame before the core runs. */
 void diatom_env_set_throttle(bool fast_forward, bool rewinding);
 /* Whether this frame will be shown, for GET_AUDIO_VIDEO_ENABLE; called every frame before the core runs. */
@@ -191,6 +193,7 @@ void        diatom_options_define_v2(const struct retro_core_options_v2 *v2);
 void        diatom_options_define_v1(const struct retro_core_option_definition *defs);
 void        diatom_options_define_vars(const struct retro_variable *vars);
 const char *diatom_options_get(const char *key);
+void        diatom_options_hold(const char *key, const char *value);   /* shown to the core instead; NULL: no more */
 bool        diatom_options_set(const char *key, const char *value);
 bool        diatom_options_take_update(void);   /* consumes the flag */
 int         diatom_options_count(void);

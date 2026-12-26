@@ -2123,6 +2123,10 @@ static int run_session_inner(const diatom_session *sn)
 #endif
 	double pres_est_us = 5000.0;
 	int fs_run = 0;
+	bool show_late;       /* PPSSPP: the rule above does not apply (pacedebt.h) */
+	double call_n = 1;    /* PPSSPP: frames of the game a call covers, more than one with its frame skip on */
+	double call_due = 1;  /* what this very call covered: a long one has taken its time and is not charged to the next */
+	diatom_calls calls = { 0 };
 #ifdef DIATOM_PORT_FRAMESKIP
 	int  cs_run = 0;      /* frames in a row the core was told to skip drawing */
 	long cskipped = 0;
@@ -2174,6 +2178,9 @@ static int run_session_inner(const diatom_session *sn)
 	/* The vsync lock is on by default for PokeDaisy (its frames beat against the panel worst; plorpos-rk0.9). */
 	diatom_port_vsync_default(g_geom_follow);
 	diatom_port_core_name(si.library_name);
+	show_late = diatom_core_shows_late(si.library_name);
+	diatom_audio_set_paces(false);   /* the last game's, as the next */
+	diatom_options_hold("ppsspp_frameskip", NULL);
 	diatom_port_touch_core(g_geom_follow);
 
 	/* Most cores declare their options during core open, but not all: some
@@ -2525,11 +2532,20 @@ static int run_session_inner(const diatom_session *sn)
 			g_canvas_mode = (diatom_scale_mode)-1;
 			apply_display(g_mode, g_filter);
 		}
+		/* Not locked while a call covers several frames (PPSSPP's frame skip): the lock makes one a refresh, here for
+		 * every core within reach of the panel, and would run the game at twice its speed. */
+		const bool one_each = call_n <= 1;
+#else
+		const bool one_each = true;
 #endif
+		call_n = 1;
+
 		g_frame_fresh = false;
-		vlock = diatom_port_vsync_lock(g_ff_speed == 1 && !g_rewind_active);
+		vlock = diatom_port_vsync_lock(g_ff_speed == 1 && !g_rewind_active && one_each);
 		diatom_audio_set_reach(vlock);
 		diatom_env_set_throttle(g_ff_speed > 1, g_rewind_active);
+		/* With its frame skip on PPSSPP holds itself to full speed, so fast-forward did nothing: off meanwhile. */
+		if (show_late) diatom_options_hold("ppsspp_frameskip", g_ff_speed > 1 ? "disabled" : NULL);
 #ifdef DIATOM_PORT_FF_SKIP
 		ff_hide = g_ff_speed > 1 && !g_rewind_active && diatom_port_now_us() - g_ff_shown_us < DIATOM_FF_SHOW_US;
 #endif
@@ -2591,7 +2607,15 @@ static int run_session_inner(const diatom_session *sn)
 				g_core->audio_status(true, 50, late);
 			}
 #endif
+			const uint64_t snd0 = show_late ? diatom_audio_in_samples() : 0;
+
 			core_run();   /* renders forward play */
+			if (show_late) {
+				const double made = (double)(diatom_audio_in_samples() - snd0) / 2, per_frame = av.timing.sample_rate * frame_us / 1e6;
+
+				call_n = diatom_call_frames(&calls, made, per_frame);
+				call_due = per_frame > 0 ? made / per_frame : 1;
+			}
 			g_load_unshown = false;
 			if (!vlock) diatom_rewind_capture(g_core);   /* locked: after present, in the panel's slack (below) */
 			diatom_disk_tick(g_core);   /* a swapped disc's tray closes */
@@ -2679,10 +2703,10 @@ static int run_session_inner(const diatom_session *sn)
 #endif
 #if defined(DIATOM_PORT_PACED) && defined(DIATOM_PORT_FRAMESKIP)
 			const double snd_us = fs_exit ? (double)(diatom_audio_waited_us() - snd_seen) : 0;
-			bool fs = paced && g_ff_speed == 1 && !g_rewind_active && g_frame_fresh && fs_run < 2 && fs_exit
+			bool fs = !show_late && paced && g_ff_speed == 1 && !g_rewind_active && g_frame_fresh && fs_run < 2 && fs_exit
 			          && diatom_pace_late(pdebt_us, (double)(p0 - fs_exit), snd_us, pres_est_us, panel_us, fs_tol_us);
 #else
-			bool fs = fs_tol_us > 0 && g_ff_speed == 1 && !g_rewind_active && g_frame_fresh && fs_run < 2
+			bool fs = !show_late && fs_tol_us > 0 && g_ff_speed == 1 && !g_rewind_active && g_frame_fresh && fs_run < 2
 			          && (double)p0 + pres_est_us - (next_us + frame_us) > fs_tol_us;
 #endif
 
@@ -2967,6 +2991,7 @@ static int run_session_inner(const diatom_session *sn)
 
 			diatom_audio_set_feedforward(hz > 30.0 ? (1e6 / frame_us > 0 ? hz / (1e6 / frame_us) - 1.0 : 0.0) : 0.0);
 		}
+		diatom_audio_set_paces(call_n > 1);
 		diatom_audio_sync();
 
 		/* BEGIN PolyForm-Noncommercial-1.0.0 - NextUI-derived: the fast-forward deadline, NextUI's setFastForward/limitFF. See NOTICE. */
@@ -3029,7 +3054,11 @@ static int run_session_inner(const diatom_session *sn)
 				lk_grid = 0;
 			}
 			lk_extra = false;
-			next_us += target_us;
+			/* A call of several frames (PPSSPP's frame skip) is due after as many. Its sound comes in one piece as large
+			 * as the queue, so the clock is the sink: a push waits for room (audio.c), which keeps the queue full and
+			 * the speed at 100 %. This clock runs 1 % ahead of it and only holds where nothing plays. In fast-forward no
+			 * sound is queued and this clock is the only one. */
+			next_us += call_n > 1 ? target_us * call_due * (g_ff_speed == 1 ? 0.99 : 1.0) : target_us;
 			now = diatom_port_now_us();
 #ifdef DIATOM_PORT_PACED
 			/* The panel is the clock: present has just waited for it, so
@@ -3051,7 +3080,7 @@ static int run_session_inner(const diatom_session *sn)
 			 * iteration sleeps to the panel's clock, kept absolute: a late one
 			 * is owed and the next ones repay it, as the unpaced clock does,
 			 * and more than four periods behind starts over (a resync). */
-			if (paced) {
+			if (paced && call_n <= 1) {
 				uint64_t mark = now;   /* the next due time counts from here */
 				const bool waits = diatom_port_present_waits();
 
@@ -3098,6 +3127,9 @@ static int run_session_inner(const diatom_session *sn)
 				ts.tv_sec  = (time_t)(d / 1000000.0);
 				ts.tv_nsec = (long)(fmod(d, 1000000.0) * 1000.0);
 				nanosleep(&ts, NULL);
+			} else if (call_n > 1) {
+				/* As far behind as below, kept there: the sound's wait is no stall, and a heavy call is caught up. */
+				next_us = fmax(next_us, (double)now - target_us * 4.0);
 			} else if ((double)now - next_us > target_us * 4.0) {
 				/* More than four frames behind. Something stalled - the
 				 * scheduler, a page fault, a slow core - and trying to catch

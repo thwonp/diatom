@@ -455,6 +455,7 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 		return false;
 	}
 	c->content = data;
+	c->content_len = data ? len : 0;
 	c->game_loaded = true;
 	/* A GLES core's context, before anything can render or load a state. */
 	if (!diatom_env_hw_start(c)) {

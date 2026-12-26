@@ -77,6 +77,7 @@ static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
 static uint8_t    *g_shadow;      /* what we last handed to the writer */
 static uint8_t    *g_staging;     /* the writer's private copy */
 static size_t      g_sram_size;
+static bool        g_srm_keep;    /* the .srm as it is goes to <name>.srm.kept before the first write over it */
 
 /* RETRO_MEMORY_RTC (Gambatte's: the time the cartridge's clock counts from, 8 bytes): kept beside the
  * save as <name>.rtc, read at load and written when it changes - synchronously, it is a few bytes and
@@ -175,6 +176,36 @@ static bool write_atomic(const char *path, const void *data, size_t n)
 	return true;
 }
 
+/* Once: a kept one already there is the older original, and stays. */
+static void srm_keep(void)
+{
+	char     kept[1040];
+	uint8_t *b = NULL;
+	long     n = 0;
+	FILE    *f;
+
+	snprintf(kept, sizeof kept, "%s.kept", g_sram_path);
+	if (access(kept, F_OK) == 0 || !(f = fopen(g_sram_path, "rb"))) return;
+	if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);
+	rewind(f);
+	if (n > 0 && (b = malloc((size_t)n)) && fread(b, 1, (size_t)n, f) == (size_t)n &&
+	    write_atomic(kept, b, (size_t)n))
+		logf_(DIATOM_LOG_INFO, "save: the %ld bytes that were there are kept as %s", n, kept);
+	else
+		logf_(DIATOM_LOG_WARN, "save: could not keep a copy of %s", g_sram_path);
+	free(b);
+	fclose(f);
+}
+
+/* The writer's, and after it has ended the shutdown's: never both at once. */
+static bool srm_write(const void *data)
+{
+	SAVING;   /* the kept copy and the save are one */
+	if (g_srm_keep) srm_keep();
+	g_srm_keep = false;
+	return write_atomic(g_sram_path, data, g_sram_size);
+}
+
 static void *writer(void *arg)
 {
 	pthread_mutex_lock(&g_mx);
@@ -186,7 +217,7 @@ static void *writer(void *arg)
 		g_busy = true;
 		pthread_mutex_unlock(&g_mx);
 
-		write_atomic(g_sram_path, g_staging, g_sram_size);
+		srm_write(g_staging);
 
 		pthread_mutex_lock(&g_mx);
 		g_busy = false;
@@ -245,6 +276,46 @@ static void rtc_load(void)
 	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
 }
 
+/* AN MBC2 SAVE IN THE OTHER CORES' LAYOUT (TortOS plorpos-8ans). The cartridge's own memory is 512
+ * half bytes. mGBA and PokeDaisy keep them two to a byte, 256 bytes, the even address in the low half;
+ * Gambatte (8192 bytes, the rest unused) and arqGBA (512) one to a byte, its high half unused. Read as
+ * it is, the other kind is a damaged save to the game, which then writes over the good one. */
+#define MBC2_PACKED 256
+#define MBC2_NIBBLES 512
+
+static bool mbc2_plain(size_t n) { return n == MBC2_NIBBLES || n == 8192; }
+
+/* By the cartridge header: a Game Boy's logo, type 5 or 6. */
+static bool mbc2_cart(const diatom_core *c)
+{
+	const uint8_t *rom = c->content;
+
+	return rom && c->content_len >= 0x150 && !memcmp(rom + 0x104, "\xCE\xED\x66\x66", 4) &&
+	       (rom[0x147] == 5 || rom[0x147] == 6);
+}
+
+/* `f`, `n` bytes long, into the core's save memory. False, and nothing done, unless it is such a file. */
+static bool mbc2_load(const diatom_core *c, FILE *f, long n)
+{
+	uint8_t in[MBC2_NIBBLES];
+	size_t  i;
+
+	if (n <= 0 || !mbc2_cart(c)) return false;
+	if (g_sram_size == MBC2_PACKED && mbc2_plain((size_t)n)) {
+		if (fread(in, 1, MBC2_NIBBLES, f) != MBC2_NIBBLES) return false;
+		for (i = 0; i < MBC2_PACKED; i++)
+			g_sram[i] = (uint8_t)((in[2 * i] & 0x0F) | in[2 * i + 1] << 4);
+		return true;
+	}
+	if (n == MBC2_PACKED && mbc2_plain(g_sram_size)) {
+		if (fread(in, 1, MBC2_PACKED, f) != MBC2_PACKED) return false;
+		for (i = 0; i < MBC2_NIBBLES; i++)
+			g_sram[i] = 0xF0 | (in[i / 2] >> (i & 1) * 4 & 0x0F);
+		return true;
+	}
+	return false;
+}
+
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path)
 {
 	char  name[512];
@@ -282,17 +353,30 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	snprintf(g_sram_path, sizeof g_sram_path, "%s/%s.srm",
 	         save_dir ? save_dir : ".", name);
 
+	g_srm_keep = false;
 	f = fopen(g_sram_path, "rb");
 	if (f) {
-		size_t got = fread(g_sram, 1, g_sram_size, f);
+		size_t got = 0;
+		long   n;
+
 		fseek(f, 0, SEEK_END);
-		if ((size_t)ftell(f) != g_sram_size)
+		n = ftell(f);
+		rewind(f);
+		g_srm_keep = mbc2_load(c, f, n);
+		if (!g_srm_keep) {
+			rewind(f);
+			got = fread(g_sram, 1, g_sram_size, f);
+		}
+		if (g_srm_keep)
+			logf_(DIATOM_LOG_INFO, "save: MBC2, converted %s, %ld bytes, to %zu",
+			      g_sram_path, n, g_sram_size);
+		else if ((size_t)n != g_sram_size)
 			/* A core that changed its layout between versions. Load what fits
 			 * and say so: a partial load usually still yields a working save,
 			 * whereas refusing guarantees the player loses it. */
 			logf_(DIATOM_LOG_WARN,
 			      "save: %s is %ld bytes, core wants %zu; loaded %zu",
-			      g_sram_path, ftell(f), g_sram_size, got);
+			      g_sram_path, n, g_sram_size, got);
 		else
 			logf_(DIATOM_LOG_INFO, "save: loaded %zu bytes from %s",
 			      got, g_sram_path);
@@ -445,7 +529,7 @@ void diatom_save_flush(void)
 
 	/* Synchronous on purpose. This runs on the exit and signal paths, where a
 	 * stall costs nothing and a missed write costs the player's progress. */
-	if (write_atomic(g_sram_path, g_sram, g_sram_size)) {
+	if (srm_write(g_sram)) {
 		memcpy(g_shadow, g_sram, g_sram_size);
 		logf_(DIATOM_LOG_INFO, "save: flushed %zu bytes to %s",
 		      g_sram_size, g_sram_path);

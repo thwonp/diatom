@@ -115,6 +115,13 @@ int main(void)
 		CHECK(after == N, "every option takes a value after the declaration");
 		CHECK(diatom_options_get(keys[N - 1]) && !strcmp(diatom_options_get(keys[N - 1]), "off"),
 		      "the last option reads back what was set");
+		diatom_options_take_update();
+		diatom_options_hold(keys[0], "on");
+		CHECK(!strcmp(diatom_options_get(keys[0]), "on") && diatom_options_take_update(), "a held value is what the core reads");
+		diatom_options_hold(keys[0], "on");
+		CHECK(!diatom_options_take_update(), "and it is told once");
+		diatom_options_hold(keys[0], NULL);
+		CHECK(!strcmp(diatom_options_get(keys[0]), "off") && diatom_options_take_update(), "then what was set again");
 		option_lines = 0;
 		diatom_options_emit();
 		CHECK(option_lines == N, "OPTIONS lists every one");

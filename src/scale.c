@@ -241,6 +241,7 @@ bool diatom_ds_rects(diatom_scale_mode mode, int src_w, int src_h,
 		if (k >= 1 && k * 256 <= surf_w && k * 192 < surf_h) { bw = k * 256; bh = k * 192; }
 		lh = surf_h - bh;
 		lw = lh * 4 / 3;
+#if defined(PLATFORM_ANDROID)
 		/* A wide panel has nothing left below the big screen: beside it then. */
 		if (lh < surf_h / 6) {
 			diatom_ds_focus_rects(surf_w, surf_h, !swapped, &big, &small);
@@ -248,6 +249,7 @@ bool diatom_ds_rects(diatom_scale_mode mode, int src_w, int src_h,
 			else          { *top = small; *bot = big; }
 			return true;
 		}
+#endif
 	} else {
 		/* B: the two the same size, sharing the height (the user's pick,
 		 * 2026-10-18). */

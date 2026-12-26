@@ -42,6 +42,12 @@
  * frame, and at unload logs how many samples came and how loud (TortOS
  * plorpos-3yv.75): a mic consumer that, unlike a DS game, always listens.
  *
+ * STUBCORE_NAME=X calls itself X, STUBCORE_BUSY_MS=N spends N ms on each call, and STUBCORE_CALL=N covers N frames in a
+ * call, one picture and the sound of all - PPSSPP with its frame skip on (TortOS plorpos-0spp.63); =uneven: a frame a
+ * call, its sound in none of two calls and double in the next two, as Daxter; =still: twenty calls of six frames, a
+ * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
+ * to full speed when that is on, as PPSSPP holds itself.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -52,6 +58,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 #include "libretro.h"
 
@@ -109,6 +116,10 @@ void retro_set_environment(retro_environment_t cb)
 	bool no_game = true;
 	unsigned ver = 0;
 	env = cb;
+	if (getenv("STUBCORE_CALL") && !strcmp(getenv("STUBCORE_CALL"), "option")) {
+		static const struct retro_variable v[] = { { "ppsspp_frameskip", "Frameskip; disabled|1|2" }, { NULL, NULL } };
+		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
+	}
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
 	if (cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &ver) && ver >= 1) {
 		static struct retro_disk_control_ext_callback ext = {
@@ -136,7 +147,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info)
 {
 	memset(info, 0, sizeof *info);
-	info->library_name     = "diatom-stub";
+	info->library_name     = getenv("STUBCORE_NAME") ? getenv("STUBCORE_NAME") : "diatom-stub";
 	info->library_version  = "1";
 	info->valid_extensions = "stub";
 	info->need_fullpath    = false;
@@ -493,7 +504,27 @@ void retro_run(void)
 		phase += 2.0 * M_PI * 440.0 / RATE;
 		if (phase > 2.0 * M_PI) phase -= 2.0 * M_PI;
 	}
-	audio_cb(audio, n);
+	{
+		const char *busy = getenv("STUBCORE_BUSY_MS"), *call = getenv("STUBCORE_CALL");
+		static unsigned calls;
+
+		if (busy) {
+			struct timespec ts = { atoi(busy) / 1000, atoi(busy) % 1000 * 1000000L };
+			nanosleep(&ts, NULL);
+		}
+		int k = !call ? 1 : !strcmp(call, "uneven") ? (int)(calls++ & 2) : !strcmp(call, "still") ? (calls++ < 20 ? 6 : 2) : atoi(call);
+
+		if (call && !strcmp(call, "option")) {
+			struct retro_variable v = { "ppsspp_frameskip", NULL };
+
+			k = 1 + (env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? atoi(v.value) : 0);
+			if (k > 1) {
+				struct timespec ts = { 0, (long)(k * 1e9 / 59.7275) };
+				nanosleep(&ts, NULL);
+			}
+		}
+		for (; k > 0; k--) audio_cb(audio, n);
+	}
 
 	frame++;
 }
