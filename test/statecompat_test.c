@@ -231,6 +231,15 @@ static void test_kept(void)
 }
 
 static _Atomic int g_fsync_errno;    /* what fsync fails with; 0: it works */
+static _Atomic int g_fsync_times;    /* and how often; 0: always */
+static int fsync_fails(void)
+{
+	int e = g_fsync_errno;
+
+	if (e && g_fsync_times && !--g_fsync_times) g_fsync_errno = 0;
+	if (e) errno = e;
+	return e;
+}
 
 #if defined(PLATFORM_ANDROID)
 /* ---- the lock the launcher asks, and a crash while a file is written (pdroid-e3k.61) ---- */
@@ -256,7 +265,7 @@ int fsync(int fd)
 	while (g_slow) usleep(1000);
 	g_syncs++;
 	g_syncs_noted += lock_note(NULL) == 'w';
-	if (g_fsync_errno) { errno = g_fsync_errno; return -1; }
+	if (fsync_fails()) return -1;
 	return (int)syscall(SYS_fsync, fd);
 }
 /* The save's rename and sync: with the slot empty, the launcher must not think nothing is written. */
@@ -363,7 +372,7 @@ static void test_foreign(void)
 #else
 int fsync(int fd)
 {
-	if (g_fsync_errno) { errno = g_fsync_errno; return -1; }
+	if (fsync_fails()) return -1;
 	return (int)syscall(SYS_fsync, fd);
 }
 #endif
@@ -578,6 +587,15 @@ static void test_newer(void)
 		CHECK(batt(g_slot, 3, 0x24, false), "fsync: none there");
 		g_fsync_errno = 0;
 		CHECK(get_byte(g_srm) == 3 && batt(g_slot, 0, 0, false) && mem_is(0x24), "fsync: ...saved all the same");
+
+		/* the writer's one failed: the next save has it, though the game changed nothing since */
+		NEW(); batt(g_slot, 1, 0x21, false);
+		diatom_save_init(&g_core, g_dir, "g.nds"); memset(g_batt, 2, 64);
+		g_fsync_times = 1; g_fsync_errno = EIO;
+		diatom_save_now();
+		CHECK(get_byte(g_srm) == 1 && !g_fsync_errno, "fsync: refused once");
+		diatom_save_shutdown();
+		CHECK(get_byte(g_srm) == 2, "fsync: tried again at the exit");
 	}
 
 #if defined(PLATFORM_ANDROID)
@@ -612,6 +630,28 @@ static void test_newer(void)
 		CHECK(get_byte(g_bmp) == 0x21, "behind: refused by the card: the old picture");
 		diatom_save_shutdown();
 		CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21), "behind: ...and the old state");
+
+		/* it refuses the save alone: the state belongs to the old save, and is resumed */
+		NEW(); batt(g_slot, 1, 0x21, false);
+		diatom_save_init(&g_core, g_dir, "g.nds"); memset(g_mem, 0x22, SZ); memset(g_batt, 2, 64);
+		g_fsync_times = 1; g_fsync_errno = EIO;
+		diatom_state_save_behind(&g_core, g_state, PIC(0x22), 1, g_bmp);
+		diatom_state_wait();
+		if ((c = fork()) == 0) _exit(get_byte(g_srm) == 1 && batt(g_slot, 0, 0, false) && mem_is(0x22) ? 0 : 1);
+		waitpid(c, &st, 0);
+		CHECK(WIFEXITED(st) && !WEXITSTATUS(st), "behind: the save refused, the state not: resumed");
+		diatom_save_shutdown();
+
+		/* a core without states, a game without a resume state: the save goes all the same */
+		NEW(); diatom_save_init(&g_core, g_dir, "g.nds"); memset(g_batt, 4, 64); g_size = 0;
+		CHECK(!diatom_state_save_behind(&g_core, g_state, NULL, 0, NULL), "behind: no states");
+		g_size = SZ; usleep(300 * 1000);
+		CHECK(get_byte(g_srm) == 4 && !exists(g_state), "behind: ...but the save");
+		memset(g_batt, 5, 64);
+		CHECK(!diatom_state_save_behind(&g_core, NULL, NULL, 0, NULL), "behind: no path");
+		usleep(300 * 1000);
+		CHECK(get_byte(g_srm) == 5, "behind: ...but the save");
+		diatom_save_shutdown();
 
 		/* another core's state in the slot is kept, as at an exit */
 		NEW(); put_state("OtherCore", "1", SZ, 0x20); put_byte(g_bmp, 0x20);

@@ -97,6 +97,7 @@ static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  g_done = PTHREAD_COND_INITIALIZER;
 static bool            g_pending, g_busy, g_stop, g_running;
+static _Atomic bool    g_srm_bad;     /* the last write failed: g_shadow is not what the card holds */
 
 static uint64_t now_us(void)
 {
@@ -273,6 +274,8 @@ static bool srm_write(const void *data)
 	return write_atomic(g_sram_path, data, g_sram_size);
 }
 
+static bool srm_dirty(void) { return g_srm_bad || memcmp(g_sram, g_shadow, g_sram_size); }
+
 static void *writer(void *arg)
 {
 	pthread_mutex_lock(&g_mx);
@@ -280,11 +283,11 @@ static void *writer(void *arg)
 		while (!g_pending && !g_stop)
 			pthread_cond_wait(&g_cv, &g_mx);
 		if (g_stop && !g_pending) break;
-		g_pending = false;
+		g_pending = g_srm_bad = false;
 		g_busy = true;
 		pthread_mutex_unlock(&g_mx);
 
-		srm_write(g_staging);
+		if (!srm_write(g_staging)) g_srm_bad = true;
 
 		pthread_mutex_lock(&g_mx);
 		g_busy = false;
@@ -465,7 +468,7 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	 * the new writer quit on arrival and every later save waited on a thread
 	 * that was gone - or wrote this game's uninitialized staging buffer once,
 	 * when an orphaned g_pending let it past the check (plorpos-gkd.75). */
-	g_stop = g_pending = g_busy = false;
+	g_stop = g_pending = g_busy = g_srm_bad = false;
 	if (pthread_create(&g_writer, NULL, writer, NULL) == 0)
 		g_running = true;
 	else
@@ -522,27 +525,28 @@ static void rtc_flush(void)
 	}
 }
 
-void diatom_save_tick(void)
+bool diatom_save_tick(void)
 {
 	if (g_rtc_size && !g_rtc_dirty && memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) rtc_flush();
-	if (!g_sram_size || !g_running) return;
+	if (!g_sram_size || !g_running) return false;
 	/* memcmp of at most 128 KB, tens of microseconds. Cheap enough to do every
 	 * frame, and most frames find nothing: only games that actually save touch
 	 * this. NES carts are the exception - they use battery RAM as work RAM and
 	 * change it constantly, which is what the interval is really bounding. */
-	if (!memcmp(g_sram, g_shadow, g_sram_size)) return;
-	if (now_us() - g_last_write < WRITE_INTERVAL_US) return;
+	if (!srm_dirty()) return false;
+	if (now_us() - g_last_write < WRITE_INTERVAL_US) return false;
 
 	pthread_mutex_lock(&g_mx);
 	/* Still writing the last one, which it reads from g_staging unlocked.
 	 * Try again next frame rather than tear it. */
-	if (g_busy) { pthread_mutex_unlock(&g_mx); return; }
+	if (g_busy) { pthread_mutex_unlock(&g_mx); return false; }
 	memcpy(g_staging, g_sram, g_sram_size);
 	memcpy(g_shadow,  g_sram, g_sram_size);
 	g_pending = true;
 	pthread_cond_signal(&g_cv);
 	pthread_mutex_unlock(&g_mx);
 	g_last_write = now_us();
+	return true;
 }
 
 /* Now rather than at the next interval, and returns once it is on the card.
@@ -558,7 +562,7 @@ void diatom_save_now(void)
 	/* The writer reads g_staging outside the lock while it is busy. */
 	while (g_busy)
 		pthread_cond_wait(&g_done, &g_mx);
-	if (memcmp(g_sram, g_shadow, g_sram_size)) {
+	if (srm_dirty()) {
 		memcpy(g_staging, g_sram, g_sram_size);
 		memcpy(g_shadow,  g_sram, g_sram_size);
 		g_pending = true;
@@ -578,7 +582,7 @@ void diatom_save_kick(void)
 {
 	if (!g_sram_size || !g_running) return;
 	pthread_mutex_lock(&g_mx);
-	if (!g_busy && !g_pending && memcmp(g_sram, g_shadow, g_sram_size)) {
+	if (!g_busy && !g_pending && srm_dirty()) {
 		memcpy(g_staging, g_sram, g_sram_size);
 		memcpy(g_shadow,  g_sram, g_sram_size);
 		g_pending = true;
@@ -592,11 +596,12 @@ void diatom_save_flush(void)
 {
 	rtc_flush();
 	if (!g_sram_size) return;
-	if (!memcmp(g_sram, g_shadow, g_sram_size)) return;
+	if (!srm_dirty()) return;
 
 	/* Synchronous on purpose. This runs on the exit and signal paths, where a
 	 * stall costs nothing and a missed write costs the player's progress. */
 	if (srm_write(g_sram)) {
+		g_srm_bad = false;
 		memcpy(g_shadow, g_sram, g_sram_size);
 		logf_(DIATOM_LOG_INFO, "save: flushed %zu bytes to %s",
 		      g_sram_size, g_sram_path);
@@ -824,14 +829,13 @@ static bool older_move(const char *path, bool kept, const char *slot)
 }
 
 #if defined(PLATFORM_ANDROID)
-/* srm_mark for a game that plays on: the save memory's write is started and not
+/* srm_mark for a game that plays on: the save memory's write has begun and is not
  * waited for, so what is on its way to the card is what counts. */
 static void srm_mark_behind(struct state_header *h)
 {
 	uint64_t v;
 	bool     going;
 
-	diatom_save_kick();
 	pthread_mutex_lock(&g_mx);
 	going = g_sram_size && (g_pending || g_busy);
 	if (going) v = fnv(FNV_START, g_shadow, g_sram_size);
@@ -941,11 +945,12 @@ static void *lazy_write(void *arg)
 	(void)arg;
 #if defined(PLATFORM_ANDROID)
 	if (g_lz_behind) {
-		g_lz.buf = state_pack(g_lz.buf, g_lz.payload, &g_lz.total);
 		/* The save first: a state newer than it is a good one, not the other way round. */
 		pthread_mutex_lock(&g_mx);
 		while (g_pending || g_busy) pthread_cond_wait(&g_done, &g_mx);
 		pthread_mutex_unlock(&g_mx);
+		if (g_srm_bad) srm_mark((struct state_header *)g_lz.buf);   /* the old one is still there */
+		g_lz.buf = state_pack(g_lz.buf, g_lz.payload, &g_lz.total);
 		g_lz.aside = kept_aside(g_lz.path);
 	}
 #endif
@@ -1004,7 +1009,8 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 
 #if defined(PLATFORM_ANDROID)
 /* For a game that plays on: the frame pays for the core's own copy of itself, a
- * thread for the rest. pic, malloc'd and taken over, is its picture (or NULL). */
+ * thread for the rest. pic, malloc'd and taken over, is its picture (or NULL).
+ * The save memory goes even when there is no path or the core has no states. */
 bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_t pic_n, const char *pic_path)
 {
 	SAVING;
@@ -1012,6 +1018,7 @@ bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_
 	size_t   payload;
 
 	diatom_state_wait();
+	diatom_save_kick();
 	if (!path || !(buf = state_raw(c, &payload, true))) { free(pic); return false; }
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	snprintf(g_lz_pic.path, sizeof g_lz_pic.path, "%s", pic_path ? pic_path : "");

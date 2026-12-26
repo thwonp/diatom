@@ -1260,11 +1260,13 @@ static void background_save(const diatom_session *sn)
 }
 
 /* The app's window lost the focus and the game plays on. It may be Recents, out
- * of which Android 13 kills both processes with no onStop before it
+ * of which Android 12 and 13 kill both processes with no onStop before it
  * (pdroid-40n.23), or only the notification shade: so the game does not pause
- * and the frame does not wait for the card. Once for each loss; 5 s apart, a
- * request that comes sooner standing until then or until the focus is back. */
+ * and the frame does not wait for the card. Once for each loss, and again when
+ * the game's own save went to the card since: a state older than that is not
+ * resumed. 5 s apart, and not while a disc tray is open. */
 #define FOCUS_SAVE_US 5000000u
+static bool g_focus_saved;
 static void focus_save(const diatom_session *sn)
 {
 	uint64_t t0 = diatom_port_now_us(), t1;
@@ -1272,8 +1274,8 @@ static void focus_save(const diatom_session *sn)
 	size_t   n = 0;
 	FILE    *f;
 
-	if (t0 - g_saved_us < FOCUS_SAVE_US || diatom_save_writing() ||
-	    !diatom_android_take_unfocused() || !sn->state_exit) return;
+	if (!diatom_android_unfocused()) { g_focus_saved = false; return; }
+	if (g_focus_saved || t0 - g_saved_us < FOCUS_SAVE_US || g_core->disk_close_in > 0 || diatom_save_writing()) return;
 	if (sn->exit_preview) {
 		frame_from_gpu();
 		if (g_frame && g_frame_w > 0 && g_frame_h > 0 && (f = open_memstream(&pic, &n)) && !preview_to(f)) {
@@ -1282,10 +1284,11 @@ static void focus_save(const diatom_session *sn)
 		}
 	}
 	t1 = diatom_port_now_us();
-	if (!diatom_state_save_behind(g_core, sn->state_exit, pic, n, sn->exit_preview)) return;
-	g_saved_us = diatom_port_now_us();
-	fprintf(stderr, "diatom: focus lost, saving behind the game: picture %.1f ms, state %.1f ms\n",
-	        (t1 - t0) / 1000.0, (g_saved_us - t1) / 1000.0);
+	g_focus_saved = true;
+	g_saved_us = t1;
+	if (diatom_state_save_behind(g_core, sn->state_exit, pic, n, sn->exit_preview))
+		fprintf(stderr, "diatom: focus lost, saving behind the game: picture %.1f ms, state %.1f ms\n",
+		        (t1 - t0) / 1000.0, (diatom_port_now_us() - t1) / 1000.0);
 }
 #endif
 
@@ -1344,7 +1347,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 		diatom_msg m;
 
 #if defined(PLATFORM_ANDROID)
-		if (diatom_android_take_background() | diatom_android_take_unfocused()) background_save(sn);
+		if (diatom_android_take_background() || (diatom_android_unfocused() && !g_exit_saved)) background_save(sn);
 		/* A launcher that connects now is a new one (its process died): it
 		 * must hear that a game is up, or its RUN would go unread here. */
 		switch (diatom_proto_poll(&m, -1, true)) {
@@ -2205,7 +2208,7 @@ static int run_session_inner(const diatom_session *sn)
 
 	/* Per-game state that must not carry over from the previous session. */
 #if defined(PLATFORM_ANDROID)
-	g_exit_saved = g_backgrounded = false;
+	g_exit_saved = g_backgrounded = g_focus_saved = false;
 	g_saved_us = diatom_port_now_us();
 #endif
 	memset(g_stat, 0, sizeof g_stat);
@@ -2817,7 +2820,11 @@ static int run_session_inner(const diatom_session *sn)
 		/* The capture's serialize (3 ms on the Brick, every few frames) belongs in the slack after the frame is published,
 		 * not in front of it: there it costs the next frame a fraction of a ms instead of this one a vsync. */
 		if (vlock && g_frame_fresh && !g_rewind_active) diatom_rewind_capture(g_core);
+#if defined(PLATFORM_ANDROID)
+		if (diatom_save_tick()) g_focus_saved = false;
+#else
 		diatom_save_tick();
+#endif
 
 		if (diatom_proto_active()) {
 			diatom_msg m;

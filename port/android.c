@@ -1228,7 +1228,7 @@ bool diatom_port_should_quit(void)
 void diatom_android_wake_fd(int fd) { atomic_store(&g_wake, fd); }
 bool diatom_android_take_background(void) { return atomic_exchange(&g_background, false); }
 
-bool diatom_android_take_unfocused(void) { return atomic_exchange(&g_unfocused, false); }
+bool diatom_android_unfocused(void) { return atomic_load(&g_unfocused); }
 
 bool diatom_android_take_resize(void)
 {
