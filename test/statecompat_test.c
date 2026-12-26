@@ -577,16 +577,22 @@ static void test_newer(void)
 			NEW(); batt(g_slot, 1, 0x21, lazy);
 			g_fsync_errno = lazy ? EIO : ENOSPC;
 			batt(g_slot, 2, 0x22, lazy);
+			g_fsync_errno = lazy ? EIO : EDQUOT;
 			memset(g_mem, 0x23, SZ);
 			CHECK(!diatom_state_save(&g_core, g_state), "fsync: the save says so");
 			g_fsync_errno = 0;
 			CHECK(get_byte(g_srm) == 1 && !exists(btmp) && !exists(stmp), "fsync: the old .srm, no .tmp left");
 			CHECK(batt(g_slot, 0, 0, lazy) && mem_is(0x21), "fsync: the old state, whole, and it fits the .srm");
 		}
-		g_fsync_errno = EINVAL;     /* a filesystem without one */
-		CHECK(batt(g_slot, 3, 0x24, false), "fsync: none there");
-		g_fsync_errno = 0;
-		CHECK(get_byte(g_srm) == 3 && batt(g_slot, 0, 0, false) && mem_is(0x24), "fsync: ...saved all the same");
+		{
+			static const int none[] = { EINVAL, ENOSYS, EOPNOTSUPP };   /* a filesystem without one */
+			for (int i = 0; i < 3; i++) {
+				g_fsync_errno = none[i];
+				CHECK(batt(g_slot, 3 + i, 0x24 + i, i & 1), "fsync: none there");
+				g_fsync_errno = 0;
+				CHECK(get_byte(g_srm) == 3 + i && batt(g_slot, 0, 0, i & 1) && mem_is(0x24 + i), "fsync: ...saved all the same");
+			}
+		}
 
 		/* the writer's one failed: the next save has it, though the game changed nothing since */
 		NEW(); batt(g_slot, 1, 0x21, false);

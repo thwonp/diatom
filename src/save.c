@@ -211,10 +211,10 @@ static bool write_file(const char *path, const void *data, size_t n)
 		unlink(tmp);
 		return false;
 	}
-	/* A card can say only here that the bytes did not arrive. EINVAL is a
-	 * filesystem that has no fsync. */
+	/* A card can say only here that the bytes did not arrive. The others are a
+	 * filesystem that has no fsync, a network share's among them. */
 	while ((e = fsync(fd)) != 0 && errno == EINTR) ;
-	e = e != 0 && errno != EINVAL ? errno : 0;
+	e = e != 0 && errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP ? errno : 0;
 	if (close(fd) != 0 && errno != EINTR && !e) e = errno;
 	if (e) {
 		logf_(DIATOM_LOG_ERROR, "save: sync %s: %s", tmp, strerror(e));
