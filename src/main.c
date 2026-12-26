@@ -3577,7 +3577,7 @@ int main(int argc, char **argv)
 	if (g_recycle) setenv("DIATOM_RECYCLED", "1", 1);
 	diatom_port_shutdown();
 	free(g_frame);
-	if (g_recycle) {
+	if (g_recycle && !g_terminate) {   /* told to end while it saved: no new one */
 		/* The resolved path, not /proc/self/exe: exec'd through that link the
 		 * process is named "exe", and `pidof diatom` (launch.sh) loses it. */
 		char exe[1024];

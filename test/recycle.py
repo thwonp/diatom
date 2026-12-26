@@ -5,9 +5,9 @@
 
 BINARY is built to recycle after every game. From the EXIT on, the lock /tmp/diatom.saving is held until the state is
 on the card and the old connection is closed: a launcher that finds it free never sends a game into a process that is
-about to go.
+about to go. And a SIGTERM during the write ends the process, state written, instead of starting a new one.
 """
-import fcntl, os, socket, subprocess, sys, tempfile, time
+import fcntl, os, signal, socket, subprocess, sys, tempfile, time
 
 BIN, STUB, SLOW = (os.path.abspath(a) for a in sys.argv[1:4])
 tmp  = tempfile.TemporaryDirectory(prefix="diatom-recycle-")
@@ -78,6 +78,14 @@ try:
         ck(os.path.exists(state) and closed(c), "  once it is free the state is on the card and the old connection closed")
         c = connect()
         ck(until(c, b"READY") and p.poll() is None and not held(), "  and the same process is ready again")
+    state = os.path.join(tmp.name, "slow-term.state")
+    ck(play(c, state), "a game ends")
+    time.sleep(0.7)                       # the socket is gone, the write is not over
+    ck(held(), "  its write goes on")
+    p.send_signal(signal.SIGTERM)
+    try: rc = p.wait(20)
+    except subprocess.TimeoutExpired: rc = None
+    ck(rc == 0 and os.path.exists(state), f"  a SIGTERM now: the state is written, then it ends (rc {rc})")
 finally:
     if p.poll() is None: p.kill()
     if os.path.exists(SOCK): os.unlink(SOCK)
