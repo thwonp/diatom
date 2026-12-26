@@ -226,6 +226,11 @@ static bool write_file(const char *path, const void *data, size_t n)
 		unlink(tmp);
 		return false;
 	}
+#if defined(PLATFORM_ANDROID)
+	/* Shared storage gives the new file the replaced one's time, seen once the
+	 * app has ended (pdroid-40n.24). After the sync, which may be what does it. */
+	utimensat(AT_FDCWD, path, NULL, 0);
+#endif
 	return true;
 }
 
