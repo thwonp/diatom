@@ -167,6 +167,10 @@ static void same(const char *path, size_t file, size_t core)
 	stop();
 	was[3] ^= 1;
 	assert(slurp(g_srm, is, sizeof is) == core && !memcmp(was, is, n));
+	/* A longer file is kept whole: what this core does not have is still the game's. */
+	was[3] ^= 1;
+	if (file > core) assert(slurp(g_kept, is, sizeof is) == file && !memcmp(was, is, file));
+	else             assert(access(g_kept, F_OK) != 0);
 }
 
 int main(void)

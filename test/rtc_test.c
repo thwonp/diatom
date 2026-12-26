@@ -16,7 +16,8 @@ void diatom_disk_close(diatom_core *c) { (void)c; }
 void diatom_cheevos_runtime_reset(void) {}
 void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
 
-static uint8_t g_clock[48]; /* the core's RETRO_MEMORY_RTC */
+static uint8_t back48[48];
+static uint8_t g_clock[RTC_ARQ]; /* the core's RETRO_MEMORY_RTC */
 static size_t  g_clock_n;
 static void  *c_data(unsigned id) { return id == RETRO_MEMORY_RTC ? g_clock : NULL; }
 static size_t c_size(unsigned id) { return id == RETRO_MEMORY_RTC ? g_clock_n : 0; }
@@ -84,6 +85,163 @@ static void card(void)
 
 	unlink(rtc);
 	unlink(kept);
+	rmdir(dir);
+}
+
+/* What arqGBA leaves in its 80 bytes after a frame: a clock reading `shown` seconds at `now`. */
+static void arq_frame(int64_t now, int64_t shown, uint8_t flags)
+{
+	uint8_t base[8];
+
+	rtc_put_le(base, 8, (uint64_t)(now - shown));
+	memset(g_clock, 0, sizeof g_clock);
+	memcpy(g_clock, base, 8);
+	memcpy(g_clock + 8, "aGBm", 4);
+	rtc_put_le(g_clock + 12, 8, (uint64_t)now);
+	assert(rtc_convert(base, 8, back48, 48, now));
+	memcpy(g_clock + 20, back48 + 20, 28);
+	g_clock[36] |= flags;
+	rtc_put_le(g_clock + 48, 4, 12345);
+}
+
+static size_t slurp(const char *path, uint8_t *b, size_t n)
+{
+	FILE *f = fopen(path, "rb");
+
+	if (!f) return 0;
+	n = fread(b, 1, n, f);
+	fclose(f);
+	return n;
+}
+
+/* save.c over arqGBA's clock: 48 bytes reach the card, and only when the clock itself moved. */
+static void arq(void)
+{
+	const char *tmp = getenv("TMPDIR");
+	char        dir[256], rtc[300], kept[340], state[300], skept[320];
+	uint8_t     a[100], b[100], g[8];
+	diatom_core c = {.get_memory_data = c_data, .get_memory_size = c_size};
+	const int64_t now = (int64_t)time(NULL), shown = 5 * 86400 + 3600;
+
+	snprintf(dir, sizeof dir, "%s/diatom-rtc.XXXXXX", tmp ? tmp : "/tmp");
+	assert(mkdtemp(dir));
+	snprintf(rtc, sizeof rtc, "%s/g.rtc", dir);
+	snprintf(kept, sizeof kept, "%s.kept", rtc);
+	snprintf(state, sizeof state, "%s/g.state", dir);
+	snprintf(skept, sizeof skept, "%s.kept", state);
+	g_clock_n = RTC_ARQ;
+	put(state, 0);
+
+	/* Gambatte's file is read, and left alone while the clock only runs on. */
+	put(rtc, (uint64_t)(now - shown));
+	memset(g_clock, 0, sizeof g_clock);
+	assert(diatom_save_init(&c, dir, "g.gbc") && diatom_save_rtc_wants_frame(state));
+	assert(!memcmp(g_clock + 8, "aGBm", 4) && g_clock[32] == 5 && g_clock[28] == 1);
+	diatom_save_tick();
+	arq_frame(now + 5000, shown + 5000, 0);
+	diatom_save_tick();
+	diatom_save_shutdown();
+	assert(get(rtc) == (uint64_t)(now - shown) && slurp(rtc, a, sizeof a) == 8);
+
+	/* The console is a day ahead, and put right while the game runs: the core goes on from what it
+	 * shows. The file was true and stays, whoever asks for a write; every step counts, and the clock
+	 * running on after it. Then the game sets it, in the same frame as another step: that is written. */
+	{
+		int64_t t = now + 86400, v = shown + 86400;
+
+		assert(diatom_save_init(&c, dir, "g.gbc"));
+		arq_frame(t, v, 0);
+		diatom_save_tick();
+		for (int i = 0; i < 3; i++) {
+			t -= 28800;
+			arq_frame(t, v, 0);
+			diatom_save_tick();
+			t += 600, v += 600;
+			arq_frame(t, v, 0);
+			diatom_save_tick();
+			diatom_save_now();
+		}
+		assert(get(rtc) == (uint64_t)(now - shown) && slurp(rtc, a, sizeof a) == 8);
+		arq_frame(5, v, 0); /* as far as 1970, and back */
+		diatom_save_tick();
+		diatom_save_now();
+		assert(get(rtc) == (uint64_t)(now - shown) && slurp(rtc, a, sizeof a) == 8);
+		arq_frame(now, v + now - 5, 0);
+		diatom_save_tick();
+		arq_frame(now - 3600, 7200, 0);
+		diatom_save_tick();
+		assert(slurp(rtc, a, sizeof a) == RTC_CARD && rtc_convert(a, RTC_CARD, g, 8, now));
+		assert((int64_t)rtc_le(g, 8) == now - 3600 - 7200);
+		arq_frame(now - 3000, 7800, 0); /* and counted from there on */
+		diatom_save_tick();
+		diatom_save_shutdown();
+		assert(slurp(rtc, b, sizeof b) == RTC_CARD && !memcmp(a, b, RTC_CARD));
+		put(rtc, (uint64_t)(now - shown));
+	}
+
+	/* With no state to load no frame is needed; a kept one alone is loaded too. */
+	assert(diatom_save_init(&c, dir, "g.gbc") && diatom_save_rtc_wants_frame(state));
+	assert(!rename(state, skept) && diatom_save_rtc_wants_frame(state));
+	assert(!unlink(skept) && !diatom_save_rtc_wants_frame(state));
+	diatom_save_shutdown();
+	put(state, 0);
+
+	/* The game sets it: mGBA's layout on the card, the same clock for Gambatte. */
+	assert(diatom_save_init(&c, dir, "g.gbc"));
+	arq_frame(now, 86400, 0);
+	diatom_save_tick();
+	assert(slurp(rtc, a, sizeof a) == RTC_CARD && rtc_convert(a, RTC_CARD, g, 8, now));
+	assert((int64_t)rtc_le(g, 8) == now - 86400);
+	arq_frame(now + 60, 86460, 0); /* a minute on: no write */
+	diatom_save_tick();
+	assert(slurp(rtc, b, sizeof b) == RTC_CARD && !memcmp(a, b, RTC_CARD));
+	arq_frame(now + 60, 86460, 0x40); /* halted: a write, then none while it stands */
+	diatom_save_tick();
+	assert(slurp(rtc, a, sizeof a) == RTC_CARD && a[36] == 0x40);
+	arq_frame(now + 900, 86460, 0x40);
+	diatom_save_tick();
+	diatom_save_shutdown();
+	assert(slurp(rtc, b, sizeof b) == RTC_CARD && !memcmp(a, b, RTC_CARD));
+
+	/* And it comes back halted, showing the same. */
+	memset(g_clock, 0, sizeof g_clock);
+	assert(diatom_save_init(&c, dir, "g.gbc"));
+	assert(g_clock[36] == 0x40 && !memcmp(g_clock + 20, a + 20, 20));
+	diatom_save_shutdown();
+
+	/* arqGBA's own 80 bytes, from another frontend. */
+	arq_frame(now, shown, 0);
+	{
+		FILE *f = fopen(rtc, "wb");
+		assert(f && fwrite(g_clock, 1, RTC_ARQ, f) == RTC_ARQ && !fclose(f));
+	}
+	memset(g_clock, 0, sizeof g_clock);
+	assert(diatom_save_init(&c, dir, "g.gbc") && g_clock[32] == 5);
+	diatom_save_shutdown();
+	assert(access(kept, F_OK) != 0);
+
+	/* Ahead of this console's clock: whatever the core does with it, the file stays. */
+	put(rtc, (uint64_t)(now + 86400));
+	assert(diatom_save_init(&c, dir, "g.gbc") && !diatom_save_rtc_wants_frame(state));
+	arq_frame(now, 10, 0);
+	diatom_save_tick();
+	diatom_save_shutdown();
+	assert(get(rtc) == (uint64_t)(now + 86400));
+
+	/* No file yet: none until a flush, then one. */
+	unlink(rtc);
+	memset(g_clock, 0, sizeof g_clock);
+	assert(diatom_save_init(&c, dir, "g.gbc") && !diatom_save_rtc_wants_frame(state));
+	diatom_save_now(); /* before the first frame the core has no clock to give */
+	assert(access(rtc, F_OK) != 0);
+	arq_frame(now, 10, 0);
+	diatom_save_tick();
+	assert(access(rtc, F_OK) != 0);
+	diatom_save_shutdown();
+	assert(slurp(rtc, a, sizeof a) == RTC_CARD);
+
+	unlink(rtc);
+	unlink(state);
 	rmdir(dir);
 }
 
@@ -199,6 +357,7 @@ int main(void)
 	}
 
 	card();
+	arq();
 
 	puts("rtc: ok");
 	return 0;

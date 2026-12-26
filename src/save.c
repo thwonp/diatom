@@ -83,12 +83,17 @@ static bool        g_srm_keep;    /* the .srm as it is goes to <name>.srm.kept b
  * save as <name>.rtc, read at load and written when it changes - synchronously, it is a few bytes and
  * changes only when the game sets its clock. Without it a Game Boy clock restarted from zero at every
  * launch, which Pokemon Gold, Silver and Crystal take for a reset clock (plorpos-f1p.77).
- * mGBA's and arqGB's is 48 bytes; a file in the other layout is converted as it is read (rtcfile.h). */
+ * mGBA's and arqGB's is 48 bytes; a file in the other layout is converted as it is read (rtcfile.h).
+ * arqGBA's is 80 in memory, 48 on the card, and the shadow is then what the card has. Its HuC3 clock (280,
+ * Robopon) is not kept: the core puts it back with every state, so writing it would set the card's back too. */
 static uint8_t    *g_rtc;
 static size_t      g_rtc_size;
 static char        g_rtc_path[1024];
 static uint8_t     g_rtc_shadow[64];
 static bool        g_rtc_dirty;     /* no file yet: the first flush creates it */
+static bool        g_rtc_read;      /* the core has yet to take its clock from the file (arqGBA) */
+static int64_t     g_rtc_seen;      /* arqGBA's saved time at the last tick */
+static int64_t     g_rtc_back;      /* how far that went back since the shadow: rtc_moved() */
 static struct rtc_standin g_standin;
 static uint64_t    g_last_write;
 
@@ -240,7 +245,10 @@ static void stem(const char *path, char *out, size_t n)
  * never written over; if it cannot be, nothing is written this session. */
 static void rtc_load(void)
 {
-	uint8_t in[65];
+	const int64_t now = (int64_t)time(NULL);
+	const bool    arq = g_rtc_size == RTC_ARQ;
+	bool    ahead = false;
+	uint8_t in[RTC_ARQ + 1];
 	char    kept[1040];
 	size_t  n;
 	FILE   *f = fopen(g_rtc_path, "rb");
@@ -248,18 +256,21 @@ static void rtc_load(void)
 	if (f) {
 		n = fread(in, 1, sizeof in, f);
 		fclose(f);
-		if (n && rtc_convert(in, n, g_rtc, g_rtc_size, (int64_t)time(NULL))) {
+		if (n && (arq ? rtc_to_arq(in, n, g_rtc, now, &ahead)
+		              : rtc_convert(in, n, g_rtc, g_rtc_size, now))) {
 			g_rtc_dirty = false;
 			if (n != g_rtc_size)
 				logf_(DIATOM_LOG_INFO, "save: converted %s, %zu bytes, to %zu",
 				      g_rtc_path, n, g_rtc_size);
 			/* mGBA's layout holds no time to come: from a base ahead of this console's
 			 * clock it starts at zero, and writing that would lose the clock. */
-			if (g_rtc_size > 8 && rtc_ahead(in, n, (int64_t)time(NULL))) {
+			if (ahead || (g_rtc_size > 8 && rtc_ahead(in, n, now))) {
 				logf_(DIATOM_LOG_WARN, "save: %s is ahead of this console's clock; not written",
 				      g_rtc_path);
 				g_rtc_size = 0;
+				return;
 			}
+			g_rtc_read = arq;
 		} else if (n) {
 			snprintf(kept, sizeof kept, "%s.kept", g_rtc_path);
 			logf_(DIATOM_LOG_WARN, "save: %s is not a clock for this core; kept as %s", g_rtc_path, kept);
@@ -269,7 +280,11 @@ static void rtc_load(void)
 			}
 		}
 	}
-	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+	if (arq) {
+		if (g_rtc_read && rtc_from_arq(g_rtc, g_rtc_shadow)) g_rtc_seen = now;
+	} else {
+		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+	}
 }
 
 /* AN MBC2 SAVE IN THE OTHER CORES' LAYOUT (TortOS plorpos-8ans). The cartridge's own memory is 512
@@ -331,7 +346,9 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	g_rtc_size = c->get_memory_size(RETRO_MEMORY_RTC);
 	g_rtc      = g_rtc_size ? c->get_memory_data(RETRO_MEMORY_RTC) : NULL;
 	memset(&g_standin, 0, sizeof g_standin);
-	if (!g_rtc || g_rtc_size > sizeof g_rtc_shadow) g_rtc_size = 0;
+	if (!g_rtc || (g_rtc_size > sizeof g_rtc_shadow && g_rtc_size != RTC_ARQ)) g_rtc_size = 0;
+	g_rtc_read = false;
+	g_rtc_seen = g_rtc_back = 0;
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
 		g_rtc_dirty = true;
@@ -354,16 +371,20 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	if (f) {
 		size_t got = 0;
 		long   n;
+		bool   mbc2;
 
 		fseek(f, 0, SEEK_END);
 		n = ftell(f);
 		rewind(f);
-		g_srm_keep = mbc2_load(c, f, n);
-		if (!g_srm_keep) {
+		mbc2 = mbc2_load(c, f, n);
+		if (!mbc2) {
 			rewind(f);
 			got = fread(g_sram, 1, g_sram_size, f);
 		}
-		if (g_srm_keep)
+		/* Of a longer file this core would write only the start, and another core may
+		 * use the rest (a header that gives 2 KB, a game that uses 8). */
+		g_srm_keep = mbc2 || (n > 0 && (size_t)n > g_sram_size);
+		if (mbc2)
 			logf_(DIATOM_LOG_INFO, "save: MBC2, converted %s, %ld bytes, to %zu",
 			      g_sram_path, n, g_sram_size);
 		else if ((size_t)n != g_sram_size)
@@ -419,6 +440,19 @@ void diatom_save_rtc_release(void)
 	if (g_rtc_size) rtc_release(&g_standin, g_rtc, g_rtc_size);
 }
 
+/* arqGBA reads its clock file at its first frame, and a state loaded before that puts the state's
+ * clock in its place, stopped since the state was made: every resumed game's clock would lose the
+ * time the console was off. After a frame it keeps the clock it has. So: does it need that frame,
+ * with this state, or the kept one that state_load() takes in its place, about to be loaded? */
+bool diatom_save_rtc_wants_frame(const char *state)
+{
+	char kept[1100];
+
+	if (!g_rtc_size || !g_rtc_read) return false;
+	return access(state, F_OK) == 0 ||
+	       (snprintf(kept, sizeof kept, "%s.kept", state) < (int)sizeof kept && access(kept, F_OK) == 0);
+}
+
 /* A file whose base is ahead of the console's clock is still a good one: it is moved to
  * <name>.rtc.ahead.<base> before a clock the game has set is written. False if it could not be. */
 static bool rtc_keep_ahead(void)
@@ -440,7 +474,18 @@ static bool rtc_keep_ahead(void)
 /* The clock's base time, when it differs from what is on the card (or there is no file yet). */
 static void rtc_flush(void)
 {
+	uint8_t card[RTC_CARD];
+
 	if (!g_rtc_size) return;
+	if (g_rtc_size == RTC_ARQ) {
+		if (!rtc_from_arq(g_rtc, card) || (!g_rtc_dirty && !rtc_moved(card, g_rtc_shadow, g_rtc_back))) return;
+		if (write_atomic(g_rtc_path, card, sizeof card)) {
+			memcpy(g_rtc_shadow, card, sizeof card);
+			g_rtc_back = 0;
+			g_rtc_dirty = false;
+		}
+		return;
+	}
 	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return; /* never the stand-in */
 	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return;
 	SAVING;   /* from here: keeping the old clock leaves no .rtc until the new one is written */
@@ -451,9 +496,27 @@ static void rtc_flush(void)
 	}
 }
 
+/* The console's clock put right while a game runs, by the network or by hand. From the core's own
+ * saved time, not time(NULL): it is what the core went by in the frame just run. */
+static void rtc_note_back(void)
+{
+	uint8_t card[RTC_CARD];
+	int64_t t;
+
+	if (g_rtc_size != RTC_ARQ || !rtc_from_arq(g_rtc, card)) return;
+	t = (int64_t)rtc_le(card + 40, 8);
+	if (g_rtc_seen && t < g_rtc_seen) {
+		g_rtc_back += g_rtc_seen - t;
+		logf_(DIATOM_LOG_INFO, "save: this console's clock went back %lld s; the game's clock file stays",
+		      (long long)(g_rtc_seen - t));
+	}
+	g_rtc_seen = t;
+}
+
 void diatom_save_tick(void)
 {
-	if (g_rtc_size && !g_rtc_dirty && memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) rtc_flush();
+	rtc_note_back();
+	if (g_rtc_size && !g_rtc_dirty && (g_rtc_size == RTC_ARQ || memcmp(g_rtc, g_rtc_shadow, g_rtc_size))) rtc_flush();
 	if (!g_sram_size || !g_running) return;
 	/* memcmp of at most 128 KB, tens of microseconds. Cheap enough to do every
 	 * frame, and most frames find nothing: only games that actually save touch
