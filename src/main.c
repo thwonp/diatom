@@ -2142,7 +2142,6 @@ static int run_session_inner(const diatom_session *sn)
 	size_t q_min = (size_t)-1, q_max = 0;
 	bool q_live = false;
 	bool stop = false;
-	bool resumed = false;   /* a state was loaded */
 #ifdef DIATOM_PORT_PACED
 	bool paced = false, pace_ok = false;
 #endif
@@ -2267,12 +2266,10 @@ static int run_session_inner(const diatom_session *sn)
 	 * to load is not an error, it just means the game starts normally. That
 	 * fallback is what makes resume-by-default safe across a core update. */
 	diatom_save_init(g_core, g_policy.save_dir, sn->rom);
-	if (sn->state_load &&
-	    !(resumed = sn->older ? diatom_state_resume(g_core, sn->state_load, sn->older)
-	                          : diatom_state_load(g_core, sn->state_load)))
+	if (sn->state_load && !(sn->older ? diatom_state_resume(g_core, sn->state_load, sn->older)
+	                                  : diatom_state_load(g_core, sn->state_load)))
 		printf("diatom: no usable state at %s; starting the game normally\n",
 		       sn->state_load);
-	(void)resumed;   /* read on Android only */
 
 	/* Standalone's install. Socket mode did this in terminate_init before it
 	 * ever listened, and re-doing it here is idempotent; standalone has no
@@ -2451,14 +2448,14 @@ static int run_session_inner(const diatom_session *sn)
 			w++;
 			if (g_frame_fresh) present_frame(true);
 		}
-		/* After a state load, for one that is not black. PPSSPP is still
+		/* And for one that is not black. PPSSPP is still
 		 * starting on its own thread then: black pictures without sound for
 		 * 0.2 to 0.6 s, a stall of up to 0.8 s and more (shaders, JIT), 4 black
 		 * ones with sound, the game. Shown, that was a second and more of
 		 * black (One35). Sound says the game runs: 10 black pictures with it
 		 * and the black is the game's own. At the game's pace, so that such a
 		 * game gets no further unseen than it would have on the panel. */
-		if (resumed && g_frame_gpu && diatom_android_hw_black(g_frame_w, g_frame_h)) {
+		if (g_frame_gpu && diatom_android_hw_black(g_frame_w, g_frame_h)) {
 			bool black = true;
 			int heard = 0;
 
