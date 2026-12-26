@@ -2094,6 +2094,15 @@ extern double diatom_core_read_ms;
 extern double diatom_core_prefault_ms;
 extern size_t diatom_core_prefault_bytes;
 
+#if defined(PLATFORM_ANDROID)
+/* Closed while it starts: a signal, or a STOP not read before RUNNING. Gives the
+ * window back too, if the app wants it. */
+static bool start_ends(void)
+{
+	return diatom_port_should_quit() || g_terminate || diatom_proto_stop_waits();
+}
+#endif
+
 static int run_session_inner(const diatom_session *sn)
 {
 	struct retro_system_av_info av;
@@ -2449,6 +2458,9 @@ static int run_session_inner(const diatom_session *sn)
 		uint64_t w0 = diatom_port_now_us();
 		int w;
 		g_audio_warmup = true;
+#if defined(PLATFORM_ANDROID)
+		g_warmup_sound = false;
+#endif
 		for (w = 0; w < 3; w++) {
 			core_run();
 			present_frame(true);
@@ -2458,23 +2470,24 @@ static int run_session_inner(const diatom_session *sn)
 		 * presented here is seen by nobody: so RUNNING waits for a picture.
 		 * PPSSPP drew its first one some 15 frames after a state load, which
 		 * was a quarter of a second of black over the shelf. */
-		while (!g_frame_fresh && w < 90 && diatom_port_now_us() - w0 < 500000) {
+		while (!g_frame_fresh && w < 90 && diatom_port_now_us() - w0 < 500000 && !start_ends()) {
 			core_run();
 			w++;
 			if (g_frame_fresh) present_frame(true);
 		}
-		/* After a state load, for one that is not black. PPSSPP is still
+		/* And for one that is not black, but at a cold start of a core that
+		 * has made sound by now (N64: 0.2 s for nothing). PPSSPP is still
 		 * starting on its own thread then: black pictures without sound for
 		 * 0.2 to 0.6 s, a stall of up to 0.8 s and more (shaders, JIT), 4 black
 		 * ones with sound, the game. Shown, that was a second and more of
 		 * black (One35). Sound says the game runs: 10 black pictures with it
 		 * and the black is the game's own. At the game's pace, so that such a
 		 * game gets no further unseen than it would have on the panel. */
-		if (resumed && g_frame_gpu && diatom_android_hw_black(g_frame_w, g_frame_h)) {
+		if (g_frame_gpu && (resumed || !g_warmup_sound) && diatom_android_hw_black(g_frame_w, g_frame_h)) {
 			bool black = true;
 			int heard = 0;
 
-			while (black && heard < 10 && diatom_port_now_us() - w0 < 2000000) {
+			while (black && heard < 10 && diatom_port_now_us() - w0 < 2000000 && !start_ends()) {
 				uint64_t t = diatom_port_now_us();
 
 				g_warmup_sound = false;
