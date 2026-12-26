@@ -349,6 +349,8 @@ void diatom_input_emit_labels(void);
 bool diatom_proto_listen(const char *path);
 void diatom_proto_close(void);
 bool diatom_proto_active(void);
+/* Android: a STOP is there and not read yet; nothing is taken. */
+bool diatom_proto_stop_waits(void);
 bool diatom_proto_connected(void);
 void diatom_proto_send(const char *fmt, ...);
 
