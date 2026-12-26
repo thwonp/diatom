@@ -344,10 +344,11 @@ void diatom_proto_wake_fd(int fd) { g_wake = fd; }
 /* Has the launcher sent a STOP that nobody has read yet? Takes nothing. */
 bool diatom_proto_stop_waits(void)
 {
-	char b[1024];
-	ssize_t n = g_conn < 0 ? 0 : recv(g_conn, b, sizeof b - 1, MSG_PEEK | MSG_DONTWAIT);
+	char b[2 * sizeof g_in + 1];
+	ssize_t n = g_conn < 0 ? 0 : recv(g_conn, b + g_used, sizeof g_in, MSG_PEEK | MSG_DONTWAIT);
 
-	b[n > 0 ? n : 0] = '\0';
+	memcpy(b, g_in, g_used);
+	b[g_used + (n > 0 ? (size_t)n : 0)] = '\0';
 	return !strncmp(b, "STOP", 4) || strstr(b, "\nSTOP");
 }
 #endif

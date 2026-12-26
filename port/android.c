@@ -246,7 +246,7 @@ struct win_abi {
 };
 static bool g_more, g_more_done;           /* wanted; done for this window */
 static bool g_keep;                        /* the window shows every frame, see lead_on */
-static bool g_away;                        /* the app is not in front; under g_win_mx */
+static bool g_away, g_forced;              /* the app is not in front; win_unblock was here. Under g_win_mx */
 
 static const struct win_abi *win_table(void)
 {
@@ -274,6 +274,7 @@ static void win_keep(bool want)
 {
 	pthread_mutex_lock(&g_win_mx);
 	want = want && !g_away && !g_drop && win_table();
+	if (g_forced) { eglSwapInterval(g_dpy, 0); g_keep = g_forced = false; }   /* the driver still has the old one */
 	if (g_keep != want) eglSwapInterval(g_dpy, g_keep = want);
 	pthread_mutex_unlock(&g_win_mx);
 }
@@ -284,7 +285,7 @@ static void win_unblock(void)
 {
 	const struct win_abi *a = win_table();
 
-	if (a) a->set_interval(g_win, 0);
+	if (a) { a->set_interval(g_win, 0); g_forced = true; }
 }
 
 /* The window current, if there is one; diatom's thread. */
@@ -661,7 +662,7 @@ bool diatom_port_vsync_lock(bool want)
 			if (k >= 1 && fabs(1e9 / p / (k * g_fps) - 1) <= LOCK_REACH) g_lock_k = (int)k;
 		}
 	}
-	if (g_lock_k > 1 && g_ahead) lead_off();   /* the panel went to another rate */
+	if (g_lock_k > 1 && g_ahead) { lead_off(); g_gl_leads = 0; }   /* the panel went to another rate */
 	if (!g_lock_k) { g_due = 0; g_lk_frames = g_lk_miss = 0; g_n_free++; }
 	return g_lock_k > 0;
 }
@@ -1266,11 +1267,13 @@ void pd_diatom_background(bool background)
 {
 	int fd = atomic_load(&g_wake);
 
+	/* First: the loop, let out of a swap, must read it before its next one. The window's queue is still full
+	 * then, and at interval 0 that swap would fail, which gives the window up. */
+	atomic_store(&g_background, background);
 	pthread_mutex_lock(&g_win_mx);
 	g_away = background;
-	if (background) win_unblock();     /* before the loop can read it: it may be in a swap */
+	if (background) win_unblock();
 	pthread_mutex_unlock(&g_win_mx);
-	atomic_store(&g_background, background);
 	if (background && fd >= 0) {
 		ssize_t rc = write(fd, "", 1);
 		(void)rc;
