@@ -399,6 +399,9 @@ void diatom_state_wait(void);
 /* The launcher's "still saving" lock (save.c), over the EXIT and a socket about to close. */
 void diatom_saving_hold(void);
 void diatom_saving_release(void);
+/* Serialised now, everything else behind, its picture too: for a game that is not to stop for it. */
+bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_t pic_n, const char *pic_path);
+bool diatom_save_writing(void);      /* a save or a state is being written */
 void diatom_save_crash_wait(void);   /* in a crash handler: until no other thread writes a save, 60 s at most */
 void diatom_proto_shut(void);        /* the same place: nobody can reach this process any more */
 #endif

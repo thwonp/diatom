@@ -758,18 +758,27 @@ static void kept_swap(const char *path)
  * core writes its own files, which Diatom does not know. */
 #define SRM_TAG "SRM1"
 
-/* FNV-1a, 64 bits, of the file on the card. False when there is none. */
+/* FNV-1a, 64 bits. */
+#define FNV_START 0xcbf29ce484222325ull
+static uint64_t fnv(uint64_t h, const uint8_t *b, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+	return h;
+}
+
+/* Of the file on the card. False when there is none. */
 static bool srm_hash(uint8_t out[8])
 {
 	uint8_t  b[16384];
-	uint64_t h = 0xcbf29ce484222325ull;
-	size_t   n, i;
+	uint64_t h = FNV_START;
+	size_t   n;
 	FILE    *f = fopen(g_sram_path, "rb");
 	bool     ok;
 
 	if (!f) return false;
-	while ((n = fread(b, 1, sizeof b, f)) > 0)
-		for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+	while ((n = fread(b, 1, sizeof b, f)) > 0) h = fnv(h, b, n);
 	ok = !ferror(f);
 	fclose(f);
 	memcpy(out, &h, 8);
@@ -814,9 +823,29 @@ static bool older_move(const char *path, bool kept, const char *slot)
 	return true;
 }
 
-/* The state to write, header and payload in one malloc'd buffer; NULL if the
- * core cannot serialise. *total is its size, *payload the core's part. */
-static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
+#if defined(PLATFORM_ANDROID)
+/* srm_mark for a game that plays on: the save memory's write is started and not
+ * waited for, so what is on its way to the card is what counts. */
+static void srm_mark_behind(struct state_header *h)
+{
+	uint64_t v;
+	bool     going;
+
+	diatom_save_kick();
+	pthread_mutex_lock(&g_mx);
+	going = g_sram_size && (g_pending || g_busy);
+	if (going) v = fnv(FNV_START, g_shadow, g_sram_size);
+	pthread_mutex_unlock(&g_mx);
+	if (!going) { srm_mark(h); return; }
+	memcpy(h->srm_tag, SRM_TAG, 4);
+	h->srm_there = 1;
+	memcpy(h->srm_hash, &v, 8);
+}
+#endif
+
+/* Header and the core's *payload bytes in one malloc'd buffer; NULL if the core
+ * cannot serialise. behind: without waiting for the card. */
+static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 {
 	struct state_header h;
 	struct retro_system_info si;
@@ -831,7 +860,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 
 	/* The save memory in the state is the .srm on the card, or the state would
 	 * look older than a save it already holds. Nothing to do on an exit. */
-	diatom_save_now();
+	if (!behind) diatom_save_now();
 
 	/* Called immediately before every serialize, never cached. Measured: mGBA
 	 * moved 528448 to 462912 within 600 frames of Golden Sun while reporting
@@ -845,14 +874,19 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 
 	memset(&h, 0, sizeof h);
 	memcpy(h.magic, STATE_MAGIC, sizeof h.magic);
-	h.version = STATE_VERSION;
+	h.version = STATE_VERSION_RAW;
 	h.payload = (uint32_t)n;
 	c->get_system_info(&si);
 	snprintf(h.core_name, sizeof h.core_name, "%s",
 	         si.library_name ? si.library_name : "?");
 	snprintf(h.core_version, sizeof h.core_version, "%s",
 	         si.library_version ? si.library_version : "?");
+#if defined(PLATFORM_ANDROID)
+	if (behind) srm_mark_behind(&h);
+	else
+#endif
 	srm_mark(&h);
+	memcpy(buf, &h, sizeof h);
 
 	if (!c->serialize(buf + sizeof h, n)) {
 		logf_(DIATOM_LOG_ERROR, "state: serialize failed");
@@ -860,26 +894,34 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 		return NULL;
 	}
 	*payload = n;
-
-	/* Compressed into a second buffer: if that cannot be had, or LZ4 fails,
-	 * the raw state is still a good state. */
-	{
-		int      bound = n <= LZ4_MAX_INPUT_SIZE ? LZ4_compressBound((int)n) : 0;
-		uint8_t *z = bound ? malloc(sizeof h + (size_t)bound) : NULL;
-		int      zn = z ? LZ4_compress_default((const char *)buf + sizeof h,
-		                                       (char *)z + sizeof h, (int)n, bound) : 0;
-		if (zn > 0) {
-			free(buf);
-			buf = z;
-			n = (size_t)zn;
-		} else {
-			free(z);
-			h.version = STATE_VERSION_RAW;
-		}
-	}
-	memcpy(buf, &h, sizeof h);
-	*total = sizeof h + n;
 	return buf;
+}
+
+/* state_raw's n bytes compressed into a second buffer: if that cannot be had, or
+ * LZ4 fails, the raw state is still a good state. *total is the file's size. */
+static uint8_t *state_pack(uint8_t *buf, size_t n, size_t *total)
+{
+	struct state_header *h = (struct state_header *)buf;
+	int      bound = n <= LZ4_MAX_INPUT_SIZE ? LZ4_compressBound((int)n) : 0;
+	uint8_t *z = bound ? malloc(sizeof *h + (size_t)bound) : NULL;
+	int      zn = z ? LZ4_compress_default((const char *)buf + sizeof *h,
+	                                       (char *)z + sizeof *h, (int)n, bound) : 0;
+
+	*total = sizeof *h + n;
+	if (zn <= 0) { free(z); return buf; }
+	h->version = STATE_VERSION;
+	memcpy(z, h, sizeof *h);
+	free(buf);
+	*total = sizeof *h + (size_t)zn;
+	return z;
+}
+
+/* The state to write; NULL if the core cannot serialise. */
+static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
+{
+	uint8_t *buf = state_raw(c, payload, false);
+
+	return buf ? state_pack(buf, *payload, total) : NULL;
 }
 
 /* One deferred write at a time. Anything that reads or replaces a state file
@@ -888,6 +930,8 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; } g_lz;
 #if defined(PLATFORM_ANDROID)
 static int       g_lz_saving;     /* its hold, from before the thread runs to the end of the write */
+static bool      g_lz_behind;     /* diatom_state_save_behind's: packed and set aside on the thread too */
+static struct { char path[1088]; void *buf; size_t n; } g_lz_pic;   /* and its picture */
 #endif
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
@@ -895,13 +939,28 @@ static bool      g_lz_live;
 static void *lazy_write(void *arg)
 {
 	(void)arg;
+#if defined(PLATFORM_ANDROID)
+	if (g_lz_behind) {
+		g_lz.buf = state_pack(g_lz.buf, g_lz.payload, &g_lz.total);
+		/* The save first: a state newer than it is a good one, not the other way round. */
+		pthread_mutex_lock(&g_mx);
+		while (g_pending || g_busy) pthread_cond_wait(&g_done, &g_mx);
+		pthread_mutex_unlock(&g_mx);
+		g_lz.aside = kept_aside(g_lz.path);
+	}
+#endif
 	if (write_file(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
+#if defined(PLATFORM_ANDROID)
+		if (g_lz_behind && g_lz_pic.buf) write_file(g_lz_pic.path, g_lz_pic.buf, g_lz_pic.n);
+#endif
 	} else if (g_lz.aside)
 		kept_undo(g_lz.path);
 #if defined(PLATFORM_ANDROID)
+	if (g_lz_behind) free(g_lz_pic.buf);
+	g_lz_behind = false;
 	saving_note(g_lz_saving, -1);
 	saving_off(&g_lz_saving);
 #endif
@@ -942,6 +1001,34 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	lazy_write(NULL);
 	return true;
 }
+
+#if defined(PLATFORM_ANDROID)
+/* For a game that plays on: the frame pays for the core's own copy of itself, a
+ * thread for the rest. pic, malloc'd and taken over, is its picture (or NULL). */
+bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_t pic_n, const char *pic_path)
+{
+	SAVING;
+	uint8_t *buf = NULL;
+	size_t   payload;
+
+	diatom_state_wait();
+	if (!path || !(buf = state_raw(c, &payload, true))) { free(pic); return false; }
+	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
+	snprintf(g_lz_pic.path, sizeof g_lz_pic.path, "%s", pic_path ? pic_path : "");
+	g_lz_pic.buf = pic; g_lz_pic.n = pic_n;
+	g_lz.buf = buf; g_lz.payload = payload;
+	g_lz.aside = false;
+	g_lz_behind = true;
+	g_lz_saving = saving;
+	saving = -1;
+	saving_note(g_lz_saving, 1);
+	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) g_lz_live = true;
+	else lazy_write(NULL);
+	return true;
+}
+
+bool diatom_save_writing(void) { return g_writes > 0; }
+#endif
 
 bool diatom_state_save(diatom_core *c, const char *path)
 {

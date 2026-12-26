@@ -1199,7 +1199,7 @@ bool diatom_port_pointer(int16_t *x, int16_t *y)
 /* ---------- the app's side (pd_diatom.h) ---------------------------------- */
 
 static pd_diatom_config  g_conf;
-static _Atomic bool      g_started, g_background;
+static _Atomic bool      g_started, g_background, g_unfocused;
 static _Atomic int       g_wake = -1;
 
 bool diatom_port_has_rumble(void) { return g_conf.cb.rumble != NULL; }
@@ -1227,6 +1227,8 @@ bool diatom_port_should_quit(void)
 
 void diatom_android_wake_fd(int fd) { atomic_store(&g_wake, fd); }
 bool diatom_android_take_background(void) { return atomic_exchange(&g_background, false); }
+
+bool diatom_android_take_unfocused(void) { return atomic_exchange(&g_unfocused, false); }
 
 bool diatom_android_take_resize(void)
 {
@@ -1270,10 +1272,24 @@ void pd_diatom_surface_clear(void)
 	pthread_mutex_unlock(&g_win_mx);
 }
 
-void pd_diatom_background(bool background)
+static void wake(void)
 {
 	int fd = atomic_load(&g_wake);
 
+	if (fd >= 0) {
+		ssize_t rc = write(fd, "", 1);
+		(void)rc;
+	}
+}
+
+void pd_diatom_focus(bool focus)
+{
+	atomic_store(&g_unfocused, !focus);
+	if (!focus) wake();      /* a game paused in the menu waits in poll */
+}
+
+void pd_diatom_background(bool background)
+{
 	/* First: the loop, let out of a swap, must read it before its next one. The window's queue is still full
 	 * then, and at interval 0 that swap would fail, which gives the window up. */
 	atomic_store(&g_background, background);
@@ -1281,10 +1297,7 @@ void pd_diatom_background(bool background)
 	g_away = background;
 	if (background) win_unblock();
 	pthread_mutex_unlock(&g_win_mx);
-	if (background && fd >= 0) {
-		ssize_t rc = write(fd, "", 1);
-		(void)rc;
-	}
+	if (background) wake();
 }
 
 /* Diatom's thread on the faster CPUs: all but the slowest kind. A light core

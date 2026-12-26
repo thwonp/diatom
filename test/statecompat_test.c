@@ -5,6 +5,7 @@
  * refused load, the toast line, and the `.loading` marker's whole life - set
  * during the attempt, gone after it, and acted on at the next start when the
  * attempt never returned (a forked child dies inside unserialize). */
+#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -229,6 +230,8 @@ static void test_kept(void)
 	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 }
 
+static _Atomic int g_fsync_errno;    /* what fsync fails with; 0: it works */
+
 #if defined(PLATFORM_ANDROID)
 /* ---- the lock the launcher asks, and a crash while a file is written (pdroid-e3k.61) ---- */
 static _Atomic bool g_slow;          /* a write does not end while this is set */
@@ -253,6 +256,7 @@ int fsync(int fd)
 	while (g_slow) usleep(1000);
 	g_syncs++;
 	g_syncs_noted += lock_note(NULL) == 'w';
+	if (g_fsync_errno) { errno = g_fsync_errno; return -1; }
 	return (int)syscall(SYS_fsync, fd);
 }
 /* The save's rename and sync: with the slot empty, the launcher must not think nothing is written. */
@@ -355,6 +359,12 @@ static void test_foreign(void)
 		  g_name = n; g_ver = v; }
 	}
 	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+}
+#else
+int fsync(int fd)
+{
+	if (g_fsync_errno) { errno = g_fsync_errno; return -1; }
+	return (int)syscall(SYS_fsync, fd);
 }
 #endif
 
@@ -548,6 +558,77 @@ static void test_newer(void)
 	g_name = "CoreB"; batt(g_slot, 2, 0x41, false);
 	g_name = "CoreC";
 	CHECK(!batt(g_slot, 0, 0x51, false) && !exists(g_slot) && get_byte(g_kbmp) == 0x41, "swap: a third core: the newer one is the kept one");
+#endif
+
+	/* the card says no only at fsync: the old files stay, and nothing beside them (pdroid-40n.17) */
+	{
+		char stmp[330], btmp[330];
+		snprintf(stmp, sizeof stmp, "%s.tmp", g_state); snprintf(btmp, sizeof btmp, "%s.tmp", g_srm);
+		for (lazy = 0; lazy < 2; lazy++) {
+			NEW(); batt(g_slot, 1, 0x21, lazy);
+			g_fsync_errno = lazy ? EIO : ENOSPC;
+			batt(g_slot, 2, 0x22, lazy);
+			memset(g_mem, 0x23, SZ);
+			CHECK(!diatom_state_save(&g_core, g_state), "fsync: the save says so");
+			g_fsync_errno = 0;
+			CHECK(get_byte(g_srm) == 1 && !exists(btmp) && !exists(stmp), "fsync: the old .srm, no .tmp left");
+			CHECK(batt(g_slot, 0, 0, lazy) && mem_is(0x21), "fsync: the old state, whole, and it fits the .srm");
+		}
+		g_fsync_errno = EINVAL;     /* a filesystem without one */
+		CHECK(batt(g_slot, 3, 0x24, false), "fsync: none there");
+		g_fsync_errno = 0;
+		CHECK(get_byte(g_srm) == 3 && batt(g_slot, 0, 0, false) && mem_is(0x24), "fsync: ...saved all the same");
+	}
+
+#if defined(PLATFORM_ANDROID)
+	/* a save behind a running game (pdroid-40n.23) */
+	{
+		void *pic; pid_t c; int st;
+#define PIC(v) (pic = malloc(1), *(uint8_t *)pic = (v), pic)
+		NEW(); batt(g_slot, 1, 0x21, false);
+		diatom_save_init(&g_core, g_dir, "g.nds");
+		memset(g_batt, 2, 64); memset(g_mem, 0x22, SZ);
+		g_slow = true;
+		CHECK(diatom_state_save_behind(&g_core, g_state, PIC(0x22), 1, g_bmp), "behind: taken");
+		CHECK(lock_note(NULL) == 'w' && diatom_save_writing(), "behind: noted from the return on");
+		CHECK(get_byte(g_srm) == 1 && get_byte(g_bmp) == 0x21, "behind: nothing waited for, the old files still there");
+		memset(g_batt, 3, 64); memset(g_mem, 0x33, SZ);       /* the game plays on */
+		g_slow = false;
+		diatom_state_wait();
+		CHECK(lock_note(NULL) == ' ' && !diatom_save_writing(), "behind: let go");
+		CHECK(get_byte(g_srm) == 2 && get_byte(g_bmp) == 0x22, "behind: the save and the picture of that moment");
+		if ((c = fork()) == 0) _exit(batt(g_slot, 0, 0, false) && mem_is(0x22) && g_batt[0] == 2 ? 0 : 1);
+		waitpid(c, &st, 0);
+		CHECK(WIFEXITED(st) && !WEXITSTATUS(st), "behind: killed then: the state and the save agree, resumed");
+		diatom_save_shutdown();
+
+		/* the card refuses: the old ones stay, picture too */
+		NEW(); batt(g_slot, 1, 0x21, false);
+		diatom_save_init(&g_core, g_dir, "g.nds"); memset(g_mem, 0x22, SZ);
+		g_fsync_errno = EIO;
+		diatom_state_save_behind(&g_core, g_state, PIC(0x22), 1, g_bmp);
+		diatom_state_wait();
+		g_fsync_errno = 0;
+		CHECK(get_byte(g_bmp) == 0x21, "behind: refused by the card: the old picture");
+		diatom_save_shutdown();
+		CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21), "behind: ...and the old state");
+
+		/* another core's state in the slot is kept, as at an exit */
+		NEW(); put_state("OtherCore", "1", SZ, 0x20); put_byte(g_bmp, 0x20);
+		diatom_save_init(&g_core, g_dir, "g.nds");
+		diatom_state_load(&g_core, g_state);
+		memset(g_mem, 0x22, SZ);
+		g_watch = true; g_uncovered = 0;
+		diatom_state_save_behind(&g_core, g_state, PIC(0x22), 1, g_bmp);
+		diatom_state_wait();
+		g_watch = false;
+		CHECK(!g_uncovered && exists(g_kept) && get_byte(g_kbmp) == 0x20 && get_byte(g_bmp) == 0x22, "behind: another core's state kept with its picture");
+		diatom_save_shutdown();
+		CHECK(batt(g_slot, 0, 0, false) && mem_is(0x22), "behind: and the new one loads");
+		g_serialize_fails = true;
+		CHECK(!diatom_state_save_behind(&g_core, g_state, PIC(1), 1, g_bmp) && get_byte(g_bmp) == 0x22, "behind: a core that cannot: nothing touched");
+		g_serialize_fails = false;
+	}
 #endif
 
 	NEW(); unlink(g_srm); g_batt_n = 0;
