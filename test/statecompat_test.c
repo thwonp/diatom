@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -254,6 +255,14 @@ int fsync(int fd)
 	g_syncs_noted += lock_note(NULL) == 'w';
 	return (int)syscall(SYS_fsync, fd);
 }
+/* The save's rename and sync: with the slot empty, the launcher must not think nothing is written. */
+static bool g_watch;
+static int  g_uncovered;
+void sync(void)
+{
+	if (g_watch && access(g_state, F_OK) != 0 && lock_note(NULL) != 'w') g_uncovered++;
+	syscall(SYS_sync);
+}
 static void *unslow(void *ms) { usleep((useconds_t)(intptr_t)ms * 1000); g_slow = false; return NULL; }
 static void *saves(void *path) { diatom_state_save(&g_core, path); return NULL; }
 
@@ -311,7 +320,10 @@ static void test_foreign(void)
 	for (lazy = 0; lazy < 2; lazy++) {
 		fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 		put_state("OtherCore", "1", SZ, 0x20); put_byte(g_bmp, 0x20);
+		g_watch = true; g_uncovered = 0;
 		CHECK(!session(-1, 0x21, lazy) && !strncmp(g_proto, "NOTICE\tcode=state_kept\t", 23), "foreign: not loaded, and said");
+		g_watch = false;
+		CHECK(!g_uncovered, "foreign: noted as a write while the slot is empty");
 		CHECK(exists(g_kept) && get_byte(g_kbmp) == 0x20, "foreign: the exit save kept it, with its picture");
 		CHECK(session(-1, 0, lazy) && mem_is(0x21) && exists(g_kept), "foreign: this core's own state from then on");
 		{ const char *was = g_name; g_name = "OtherCore"; const char *v = g_ver; g_ver = "1";
@@ -323,6 +335,25 @@ static void test_foreign(void)
 	put_state("OtherCore", "1", SZ, 0x20);
 	if (truncate(g_state, 400)) {}
 	CHECK(!session(-1, 0x21, false) && !exists(g_kept), "foreign: a damaged one is not kept");
+
+	/* no room for the new state: the other core's is back in its slot */
+	for (lazy = 0; lazy < 2; lazy++) {
+		struct rlimit was, small;
+
+		fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+		put_state("OtherCore", "1", SZ, 0x20); put_byte(g_bmp, 0x20);
+		CHECK(!session(-1, 0, lazy), "full: not loaded");
+		signal(SIGXFSZ, SIG_IGN);
+		getrlimit(RLIMIT_FSIZE, &was); small = was; small.rlim_cur = 100;
+		setrlimit(RLIMIT_FSIZE, &small);
+		if (lazy) { diatom_state_save_lazy(&g_core, g_state); diatom_state_wait(); }
+		else CHECK(!diatom_state_save(&g_core, g_state), "full: the save says so");
+		setrlimit(RLIMIT_FSIZE, &was);
+		CHECK(exists(g_state) && !exists(g_kept) && get_byte(g_bmp) == 0x20 && !exists(g_kbmp), "full: the old state and its picture are back");
+		{ const char *n = g_name, *v = g_ver; g_name = "OtherCore"; g_ver = "1";
+		  CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x20), "full: ...and whole");
+		  g_name = n; g_ver = v; }
+	}
 	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 }
 #endif
@@ -493,6 +524,31 @@ static void test_newer(void)
 	CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21) && !g_proto[0], "newer: a state with no hash: resumed as before");
 	NEW(); g_batt_n = 0; batt(g_slot, 0, 0x21, false); put_srm(9);
 	CHECK(batt(g_slot, 0, 0, false) && mem_is(0x21), "newer: not our .srm: resumed");
+
+#if defined(PLATFORM_ANDROID)
+	/* core A to B, saved in the game, and back to A: neither state is lost (pdroid-e3k.32) */
+	for (lazy = 0; lazy < 2; lazy++) {
+		NEW();
+		g_name = "CoreA"; g_ver = "1"; batt(g_slot, 1, 0x21, lazy);
+		g_name = "CoreB";
+		CHECK(!batt(g_slot, 2, 0x41, lazy) && said("state_kept") && get_byte(g_kbmp) == 0x21, "swap: A's is kept while B plays and saves");
+		g_name = "CoreA";
+		CHECK(!batt(g_slot, 0, 0x23, lazy) && said("state_kept"), "swap: back on A, from the save");
+		CHECK(exists(g_slot) && get_byte(g_sbmp) == 0x21 && exists(g_kept) && get_byte(g_kbmp) == 0x41 && get_byte(g_bmp) == 0x23,
+		      "swap: A's old one in the free slot, B's kept, each with its picture");
+		diatom_save_init(&g_core, g_dir, "g.nds");
+		CHECK(diatom_state_load(&g_core, g_slot) && mem_is(0x21), "swap: A's old one loads");
+		diatom_save_shutdown();
+		CHECK(batt(g_slot, 0, 0, lazy) && mem_is(0x23), "swap: A goes on from its new one");
+		g_name = "CoreB";
+		CHECK(batt(g_slot, 0, 0, lazy) && mem_is(0x41), "swap: and B from its own");
+	}
+	/* a kept one of a third core is not moved to a slot this core could not load it from */
+	NEW(); g_name = "CoreA"; g_ver = "1"; batt(g_slot, 1, 0x21, false);
+	g_name = "CoreB"; batt(g_slot, 2, 0x41, false);
+	g_name = "CoreC";
+	CHECK(!batt(g_slot, 0, 0x51, false) && !exists(g_slot) && get_byte(g_kbmp) == 0x41, "swap: a third core: the newer one is the kept one");
+#endif
 
 	NEW(); unlink(g_srm); g_batt_n = 0;
 	g_core.get_memory_data = gd; g_core.get_memory_size = gs;

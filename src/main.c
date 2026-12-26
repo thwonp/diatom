@@ -497,14 +497,13 @@ static void on_crash(int sig)
  * for: after a normal EXIT there is nothing left to say. */
 static void on_exit_hook(void)
 {
-#if defined(PLATFORM_ANDROID)
-	diatom_save_crash_wait();   /* as on_crash */
-#endif
-	if (g_phase == PHASE_IDLE) return;
 	if (g_phase == PHASE_RUNNING)
 		diatom_proto_send("EXIT\treason=crash\tmsg=core called exit");
-	else
+	else if (g_phase != PHASE_IDLE)
 		diatom_proto_send("ERROR\tcode=crash\tmsg=core called exit");
+#if defined(PLATFORM_ANDROID)
+	diatom_save_crash_wait();   /* as on_crash: told first, then the wait */
+#endif
 }
 
 /* 64 KB, a fixed size rather than SIGSTKSZ: since glibc 2.34 that expands to a

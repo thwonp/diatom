@@ -790,14 +790,19 @@ static bool srm_newer(const char *path)
 	return !h.srm_there || memcmp(now, h.srm_hash, 8) != 0;
 }
 
-/* The state and its picture to a slot that is free; never over one that is not. */
-static bool older_move(const char *path, const char *slot)
+/* The state (kept: its .kept) and its picture to a slot that is free; never
+ * over one that is not. */
+static bool older_move(const char *path, bool kept, const char *slot)
 {
-	char b[1100], sb[1100];
+	const char *k = kept ? ".kept" : "";
+	char f[1100], b[1100], bf[1110], sb[1100];
 
-	if (!slot[0] || access(slot, F_OK) == 0 || replace_file_sync(path, slot) != 0) return false;
-	if (state_bmp(path, b, sizeof b) && state_bmp(slot, sb, sizeof sb) &&
-	    replace_file_sync(b, sb) != 0) unlink(sb);
+	if (!slot[0] || access(slot, F_OK) == 0 ||
+	    snprintf(f, sizeof f, "%s%s", path, k) >= (int)sizeof f || replace_file_sync(f, slot) != 0) return false;
+	if (state_bmp(path, b, sizeof b) && state_bmp(slot, sb, sizeof sb)) {
+		snprintf(bf, sizeof bf, "%s%s", b, k);
+		if (replace_file_sync(bf, sb) != 0) unlink(sb);
+	}
 	return true;
 }
 
@@ -940,10 +945,16 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	if (!path) return false;
 	diatom_state_wait();
 	if (!(buf = state_build(c, &total, &payload))) return false;
+#if defined(PLATFORM_ANDROID)
+	saving_note(saving, 1);   /* from here on, as in the lazy one: never cut off with the slot empty */
+#endif
 	aside = kept_aside(path);
 	ok = write_atomic(path, buf, total);
 	free(buf);
 	if (!ok && aside) kept_undo(path);
+#if defined(PLATFORM_ANDROID)
+	saving_note(saving, -1);
+#endif
 	if (ok) {
 		marker_clear(path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
@@ -1422,17 +1433,35 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	return ok ? LOAD_OK : LOAD_REFUSED;
 }
 
-static bool state_load(diatom_core *c, const char *path, bool resume)
+#if defined(PLATFORM_ANDROID)
+/* A state written by this core, by its name; any version. */
+static bool state_own(diatom_core *c, const char *path)
+{
+	struct state_header h;
+	struct retro_system_info si;
+	FILE *f = fopen(path, "rb");
+	bool  ok;
+
+	if (!f) return false;
+	ok = fread(&h, 1, sizeof h, f) == sizeof h && memcmp(h.magic, STATE_MAGIC, sizeof h.magic) == 0;
+	fclose(f);
+	c->get_system_info(&si);
+	return ok && si.library_name && (!strcmp(h.core_name, si.library_name) || state_alias(h.core_name, si.library_name));
+}
+#endif
+
+/* older: a resume, and the free slot it may use ("" for none). NULL: any other load. */
+static bool state_load(diatom_core *c, const char *path, const char *older)
 {
 	char kept[1100];
-	bool tell = false, quiet = false, keep;
+	bool tell = false, quiet = false, stale = false, keep;
 	int  r, k = LOAD_NO;
 
 	if (!c->unserialize || !path) return false;
 	diatom_state_wait();
 	r = state_load_file(c, path, &tell);
 	if (r != LOAD_OK && snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept &&
-	    access(kept, F_OK) == 0 && !(resume && srm_newer(kept)) && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
+	    access(kept, F_OK) == 0 && !(stale = older && srm_newer(kept)) && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
 		kept_swap(path);
 		logf_(DIATOM_LOG_INFO, "state: the kept one loaded, back as %s", path);
 		r = LOAD_OK;
@@ -1441,6 +1470,15 @@ static bool state_load(diatom_core *c, const char *path, bool resume)
 	 * reads and only its BIOS rules out is not given up for one it cannot. */
 	keep = r != LOAD_OK && r != LOAD_NO && r >= k;
 	refused_set(path, keep);
+#if defined(PLATFORM_ANDROID)
+	/* This core's own state waits there, passed over only because the game was
+	 * saved since, on another core: to the free slot, before what is refused
+	 * now takes its place (pdroid-e3k.32). With none free the newer one stays. */
+	if (keep && stale && state_own(c, kept) && older_move(path, true, older))
+		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, now %s", kept, older);
+#else
+	(void)stale;
+#endif
 	if (keep) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
 	else if (r != LOAD_OK && tell) compat_notice(path);
 	return r == LOAD_OK;
@@ -1448,16 +1486,16 @@ static bool state_load(diatom_core *c, const char *path, bool resume)
 
 bool diatom_state_load(diatom_core *c, const char *path)
 {
-	return state_load(c, path, false);
+	return state_load(c, path, NULL);
 }
 
 bool diatom_state_resume(diatom_core *c, const char *path, const char *older)
 {
 	if (!path) return false;
 	diatom_state_wait();
-	if (!srm_newer(path)) return state_load(c, path, true);
+	if (!srm_newer(path)) return state_load(c, path, older);
 
-	if (older_move(path, older)) {
+	if (older_move(path, false, older)) {
 		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, now %s", path, older);
 		diatom_proto_send("NOTICE\tcode=save_newer\tpath=%s", older);
 	} else {
