@@ -48,6 +48,9 @@
  * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
+ * STUBCORE_PROGRESS=MS says its progress (SET_MESSAGE_EXT) for the first 20 calls of a game, MS each and no picture or
+ * sound, as arqN64 does while it makes a game's shaders (TortOS plorpos-0spp.72).
+ *
  * STUBCORE_CHEATLOG=FILE appends each cheat call, load, reset and unload to FILE.
  *
  * STUBCORE_RAM=FILE writes sysram[16..31] to FILE as each frame begins, and has a
@@ -298,6 +301,8 @@ static void ram_dump(void)
 static void ram_old(void) { if (getenv("STUBCORE_RAM")) memset(sysram + 16, 0, 16); }
 
 static void psp_read(void);
+static int progress_done;   /* STUBCORE_PROGRESS: back to 0 with each game */
+
 bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
@@ -309,6 +314,7 @@ bool retro_load_game(const struct retro_game_info *game)
 	 * built on it - the geometry toggle, the crash frame, sysram - means
 	 * something different on the second game than on the first. */
 	frame = 0;
+	progress_done = 0;
 	disc_index = 0;
 	disc_ejected = false;
 	ram_old();
@@ -452,6 +458,20 @@ static uint16_t rgb565(int r, int g, int b)
 	return (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
 }
 
+static bool progress_step(void)
+{
+	const char *ms = getenv("STUBCORE_PROGRESS");
+	struct retro_message_ext m = { "Compiling: ", 1000, 2, RETRO_LOG_INFO, RETRO_MESSAGE_TARGET_OSD,
+	                               RETRO_MESSAGE_TYPE_PROGRESS, 0 };
+
+	if (!ms || progress_done >= 20) return false;
+	nanosleep(&(struct timespec){ 0, atoi(ms) * 1000000L }, NULL);
+	m.progress = (int8_t)(++progress_done * 5);
+	env(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &m);
+	video_cb(NULL, BASE_W, BASE_H, 0);
+	return true;
+}
+
 void retro_run(void)
 {
 	int x, y, xs;
@@ -459,6 +479,7 @@ void retro_run(void)
 	size_t n, i;
 	int16_t held;
 
+	if (progress_step()) return;
 	mic_frame();
 	ram_dump();
 	if (getenv("STUBCORE_PSP")) {

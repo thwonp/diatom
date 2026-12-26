@@ -609,6 +609,15 @@ static bool env_cb(unsigned cmd, void *data)
 	case MASK(RETRO_ENVIRONMENT_GET_LOG_INTERFACE):
 		((struct retro_log_callback *)data)->log = core_log;
 		return true;
+	/* Only a progress bar: arqN64 makes a game's shaders in front of it, no picture for up to 20 s after an update of
+	 * the core (TortOS plorpos-0spp.72). Other messages are refused, as they always were. */
+	case MASK(RETRO_ENVIRONMENT_SET_MESSAGE_EXT): {
+		const struct retro_message_ext *m = data;
+
+		if (!m || m->type != RETRO_MESSAGE_TYPE_PROGRESS || m->progress < 0) return false;
+		diatom_on_progress(m->progress);
+		return true;
+	}
 	case MASK(RETRO_ENVIRONMENT_GET_LANGUAGE):
 		*(unsigned *)data = RETRO_LANGUAGE_ENGLISH;
 		return true;

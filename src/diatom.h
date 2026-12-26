@@ -144,6 +144,8 @@ void diatom_env_bind(diatom_core *c, diatom_policy *p, diatom_port_caps *caps);
  * time. */
 void diatom_env_pixfmt_begin(void);
 void diatom_env_pixfmt_settle(diatom_core *c);
+/* main.c: a core's progress bar, 0 to 100 (SET_MESSAGE_EXT). */
+void diatom_on_progress(int percent);
 /* HW render (plorpos-0spp.1): the context after load, gone after unload. */
 bool diatom_env_hw_start(diatom_core *c);
 void diatom_env_hw_stop(void);
