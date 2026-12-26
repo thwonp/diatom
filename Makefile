@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-cheats check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-cheats check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it

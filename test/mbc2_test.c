@@ -12,6 +12,8 @@
 #include "diatom.h"
 
 /* What the two files want from the rest of Diatom. */
+void diatom_cheats_drop(diatom_core *c) { (void)c; }
+void diatom_pokes_reset(void) { }
 void diatom_port_log(diatom_log_level l, const char *m) { (void)l; (void)m; }
 uint64_t diatom_port_now_us(void) { return 0; }
 void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
