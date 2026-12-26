@@ -459,7 +459,7 @@ static bool     g_leave_out;               /* the next locked present is not mad
 /* One frame of lead, for a core whose frames now and then take longer than a
  * refresh (N64 on the One35: 12-20 ms): see vsync_wait. */
 static bool     g_ahead;
-static bool     g_lost_much;               /* the lead alone lost pictures in this game, see phase_note */
+static bool     g_lost_much;               /* the lead alone lost pictures in this game, see lost_note */
 static unsigned g_lost_n, g_lost_at, g_n_keep;
 static double   g_win_t0;                  /* when this window of 120 began */
 static double   g_pres_ns, g_pres_sum;     /* the last present's time; all of the locked ones' */
@@ -841,16 +841,11 @@ static void phase_note(double wait, double p)
 	if (g_ph_skip) { g_ph_skip--; return; }
 	if (g_ahead) {
 		/* One frame of the wait is meant. At swap interval 0 a frame that comes while another still waits replaces
-		 * it: after each late one the next pair cost a picture and the lead with it (Ocarina, 12 to 20 a minute). 4
-		 * lost within 20 s, and the window shows every frame for the rest of this game's leads (interval 1). One
-		 * that came late then leaves the queue a frame deeper: taken back once a second has gone without a short
-		 * wait. Without frame timestamps nothing comes here, and the interval stays 0. */
+		 * it: after each late one the next pair cost a picture and the lead with it (Ocarina on the Vita, 3 a second). So
+		 * once some are lost the window shows every frame (lost_note). One that came late then leaves the queue a
+		 * frame deeper: taken back once a second has gone without a short wait. */
 		g_ph_typ = 0;
-		if (wait < 0) {
-			if (g_n_locked - g_lost_at > 1200) { g_lost_at = g_n_locked; g_lost_n = 0; }
-			if (++g_lost_n >= 4) g_lost_much = true;
-			return;
-		}
+		if (wait < 0) return;
 		if (!g_ph_n++ || wait < g_ph_min) g_ph_min = wait;
 		if (g_ph_n < 60) return;
 		g_ph_n = 0;
@@ -900,6 +895,18 @@ static void phase_note(double wait, double p)
 	}
 	if (what && g_glass)
 		printf("diatom: phase at frame %u: least wait %.1f ms, %s (%.1f)\n", g_n_locked, g_ph_min / 1e6, what, g_delay / 1e6);
+}
+
+/* A picture was never shown (EGL then knows no times for it). 12 within 20 s of
+ * the lead, and the window shows every frame for the rest of this game's leads:
+ * swap interval 1. Ocarina on the Vita loses 60 in that time and gains by it; on
+ * the One35 it loses 5, and paid 1 ms for nothing. Without frame timestamps nothing comes here, and it stays 0:
+ * nobody would see the queue get deeper. */
+static void lost_note(void)
+{
+	if (!g_ahead || g_ph_skip || g_g_lost > g_g_shown) return;
+	if (g_n_locked - g_lost_at > 1200) { g_lost_at = g_n_locked; g_lost_n = 0; }
+	if (++g_lost_n >= 12) g_lost_much = true;
 }
 
 /* A locked picture was `n` refreshes on the glass. Two windows of 300 running
@@ -955,7 +962,7 @@ static void glass_after_swap(void)
 		g_gq_r++;
 		if (g_gq[i].locked && p > 0 && ok)
 			phase_note(t[0] > 0 && t[1] > 0 ? (double)(t[0] - (int64_t)g_gq[i].swapped) : -1, p);
-		if (!ok || t[1] <= 0) { g_g_lost++; continue; }
+		if (!ok || t[1] <= 0) { g_g_lost++; if (g_gq[i].locked) lost_note(); continue; }
 		g_g_shown++;
 		g_g_poll_ms += (double)(t[1] - (int64_t)g_gq[i].polled) / 1e6;
 		g_g_swap_ms += (double)(t[1] - (int64_t)g_gq[i].swapped) / 1e6;
