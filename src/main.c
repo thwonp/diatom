@@ -2177,7 +2177,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * to load is not an error, it just means the game starts normally. That
 	 * fallback is what makes resume-by-default safe across a core update. */
 	diatom_save_init(g_core, g_policy.save_dir, sn->rom);
-	if (sn->state_load && access(sn->state_load, F_OK) == 0 && diatom_save_rtc_wants_frame()) {
+	if (sn->state_load && diatom_save_rtc_wants_frame(sn->state_load)) {
 		/* Unseen and unheard, and no button reaches it; the mask is set anew before the warmup. */
 		diatom_env_suppress(~0u);
 		g_audio_warmup = true;

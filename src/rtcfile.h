@@ -178,8 +178,10 @@ static inline bool rtc_to_arq(const uint8_t *in, size_t n, uint8_t *arq, int64_t
 	return true;
 }
 
-/* Has the clock been set, halted or started between these two card files? Merely running on is no. */
-static inline bool rtc_moved(const uint8_t *a, const uint8_t *b)
+/* Has the clock been set, halted or started between `b` and `a`, a later one? Merely running on is no.
+ * Nor is the console's own clock having been put back meanwhile, by `back` seconds in all: arqGBA then
+ * goes on from the time it shows, so it is the time it is saved at that dropped (TortOS plorpos-ov4a). */
+static inline bool rtc_moved(const uint8_t *a, const uint8_t *b, int64_t back)
 {
 	uint8_t x[8], y[8];
 	int64_t d;
@@ -187,7 +189,7 @@ static inline bool rtc_moved(const uint8_t *a, const uint8_t *b)
 	if ((a[36] ^ b[36]) & 0xc0) return true;
 	if (a[36] & 0x40) return memcmp(a + 20, b + 20, 20) != 0;
 	if (!rtc_convert(a, RTC_CARD, x, 8, 0) || !rtc_convert(b, RTC_CARD, y, 8, 0)) return true;
-	d = (int64_t)(rtc_le(x, 8) - rtc_le(y, 8));
+	d = (int64_t)(rtc_le(x, 8) - rtc_le(y, 8)) + back;
 	return d < -2 || d > 2;
 }
 

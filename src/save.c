@@ -91,6 +91,8 @@ static char        g_rtc_path[1024];
 static uint8_t     g_rtc_shadow[64];
 static bool        g_rtc_dirty;     /* no file yet: the first flush creates it */
 static bool        g_rtc_read;      /* the core has yet to take its clock from the file (arqGBA) */
+static int64_t     g_rtc_seen;      /* arqGBA's saved time at the last tick */
+static int64_t     g_rtc_back;      /* how far that went back since the shadow: rtc_moved() */
 static struct rtc_standin g_standin;
 static uint64_t    g_last_write;
 
@@ -261,7 +263,7 @@ static void rtc_load(void)
 		}
 	}
 	if (arq) {
-		if (g_rtc_read) rtc_from_arq(g_rtc, g_rtc_shadow);
+		if (g_rtc_read && rtc_from_arq(g_rtc, g_rtc_shadow)) g_rtc_seen = now;
 	} else {
 		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
 	}
@@ -328,6 +330,7 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	memset(&g_standin, 0, sizeof g_standin);
 	if (!g_rtc || (g_rtc_size > sizeof g_rtc_shadow && g_rtc_size != RTC_ARQ)) g_rtc_size = 0;
 	g_rtc_read = false;
+	g_rtc_seen = g_rtc_back = 0;
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
 		g_rtc_dirty = true;
@@ -350,16 +353,20 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	if (f) {
 		size_t got = 0;
 		long   n;
+		bool   mbc2;
 
 		fseek(f, 0, SEEK_END);
 		n = ftell(f);
 		rewind(f);
-		g_srm_keep = mbc2_load(c, f, n);
-		if (!g_srm_keep) {
+		mbc2 = mbc2_load(c, f, n);
+		if (!mbc2) {
 			rewind(f);
 			got = fread(g_sram, 1, g_sram_size, f);
 		}
-		if (g_srm_keep)
+		/* Of a longer file this core would write only the start, and another core may
+		 * use the rest (a header that gives 2 KB, a game that uses 8). */
+		g_srm_keep = mbc2 || (n > 0 && (size_t)n > g_sram_size);
+		if (mbc2)
 			logf_(DIATOM_LOG_INFO, "save: MBC2, converted %s, %ld bytes, to %zu",
 			      g_sram_path, n, g_sram_size);
 		else if ((size_t)n != g_sram_size)
@@ -417,10 +424,15 @@ void diatom_save_rtc_release(void)
 
 /* arqGBA reads its clock file at its first frame, and a state loaded before that puts the state's
  * clock in its place, stopped since the state was made: every resumed game's clock would lose the
- * time the console was off. After a frame it keeps the clock it has. So: does it need that frame? */
-bool diatom_save_rtc_wants_frame(void)
+ * time the console was off. After a frame it keeps the clock it has. So: does it need that frame,
+ * with this state, or the kept one that state_load() takes in its place, about to be loaded? */
+bool diatom_save_rtc_wants_frame(const char *state)
 {
-	return g_rtc_size && g_rtc_read;
+	char kept[1100];
+
+	if (!g_rtc_size || !g_rtc_read) return false;
+	return access(state, F_OK) == 0 ||
+	       (snprintf(kept, sizeof kept, "%s.kept", state) < (int)sizeof kept && access(kept, F_OK) == 0);
 }
 
 /* A file whose base is ahead of the console's clock is still a good one: it is moved to
@@ -448,9 +460,10 @@ static void rtc_flush(void)
 
 	if (!g_rtc_size) return;
 	if (g_rtc_size == RTC_ARQ) {
-		if (!rtc_from_arq(g_rtc, card) || (!g_rtc_dirty && !rtc_moved(card, g_rtc_shadow))) return;
+		if (!rtc_from_arq(g_rtc, card) || (!g_rtc_dirty && !rtc_moved(card, g_rtc_shadow, g_rtc_back))) return;
 		if (write_atomic(g_rtc_path, card, sizeof card)) {
 			memcpy(g_rtc_shadow, card, sizeof card);
+			g_rtc_back = 0;
 			g_rtc_dirty = false;
 		}
 		return;
@@ -464,8 +477,26 @@ static void rtc_flush(void)
 	}
 }
 
+/* The console's clock put right while a game runs, by the network or by hand. From the core's own
+ * saved time, not time(NULL): it is what the core went by in the frame just run. */
+static void rtc_note_back(void)
+{
+	uint8_t card[RTC_CARD];
+	int64_t t;
+
+	if (g_rtc_size != RTC_ARQ || !rtc_from_arq(g_rtc, card)) return;
+	t = (int64_t)rtc_le(card + 40, 8);
+	if (g_rtc_seen && t < g_rtc_seen) {
+		g_rtc_back += g_rtc_seen - t;
+		logf_(DIATOM_LOG_INFO, "save: this console's clock went back %lld s; the game's clock file stays",
+		      (long long)(g_rtc_seen - t));
+	}
+	g_rtc_seen = t;
+}
+
 void diatom_save_tick(void)
 {
+	rtc_note_back();
 	if (g_rtc_size && !g_rtc_dirty && (g_rtc_size == RTC_ARQ || memcmp(g_rtc, g_rtc_shadow, g_rtc_size))) rtc_flush();
 	if (!g_sram_size || !g_running) return;
 	/* memcmp of at most 128 KB, tens of microseconds. Cheap enough to do every

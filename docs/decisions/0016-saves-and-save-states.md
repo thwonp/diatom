@@ -120,7 +120,8 @@ system put it.
   being refused. A partial load usually still yields a working save; refusing
   guarantees the player loses it.
   An MBC2 cartridge's save in another Game Boy core's layout is converted
-  instead, and the file as it was kept once as `<rom>.srm.kept`.
+  instead. That file, and one longer than the core's save, is kept once as
+  `<rom>.srm.kept` before the first write over it.
 - **The signal handler sets a flag and does no I/O.** The frame loop notices
   after `retro_run` returns, costing about 10 ms of the ~810 ms budget.
 
