@@ -113,7 +113,10 @@ Real, and not worth a queue until it happens to someone.
 
 ## Revisit if
 
-- Something wants an overlay that changes while it is up - progress, a
-  countdown - which this cannot do, because the host hands over pixels once.
+- Something wants an overlay that changes many times a second while it is up.
+  Progress does change (`PROGRESS percent=`, TortOS plorpos-0spp.72: a core
+  making a game's shaders), but twice a second at most, so the launcher sends
+  a new overlay for each value and clears it at 100. Before the core's first
+  picture the host presents black for it to be on.
 - A port appears that cannot composite in screen space, which would mean the
   assumption that the port owns the blit no longer holds.

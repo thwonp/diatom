@@ -628,6 +628,30 @@ void diatom_on_video(const void *data, unsigned w, unsigned h, size_t pitch)
 	g_frame_fresh = true;
 }
 
+/* A core that works before its first picture says how far it is (SET_MESSAGE_EXT, TortOS plorpos-0spp.72). The launcher
+ * has the words, so it is told and answers with an OVERLAY: `PROGRESS percent=`, each new value, ended by 100. Only once
+ * it has gone on for half a second from the first call: a start whose shaders are all kept is through it before that and
+ * says nothing. */
+#define PROGRESS_AFTER_US 500000u
+static uint64_t g_progress_us;      /* since when, 0 for none */
+static int      g_progress = -1;    /* the last value sent, -1 for none */
+
+void diatom_on_progress(int percent)
+{
+	const uint64_t now = diatom_port_now_us();
+
+	if (percent > 100) percent = 100;
+	if (!g_progress_us) g_progress_us = now;
+	if (percent != g_progress && (g_progress >= 0 || (percent < 100 && now - g_progress_us >= PROGRESS_AFTER_US))) {
+		g_progress = percent;
+		diatom_proto_send("PROGRESS\tpercent=%d", percent);
+	}
+	if (percent == 100) {
+		g_progress_us = 0;
+		g_progress = -1;
+	}
+}
+
 /* Raised for the warmup frames only. Their audio is pre-roll for a game that
  * has not started, produced by three unpaced calls to retro_run, and queueing
  * it is what filled the buffer before the paced loop ever ran:
@@ -885,6 +909,13 @@ static void present_frame(bool fresh)
 	uint8_t *src = fresh ? g_frame : NULL;
 	int h = g_frame_h;
 
+	/* No picture yet and the core says how far it is: black, for the launcher's notice to be on. */
+	if (!g_frame_w && g_progress >= 0) {
+		static const uint32_t black[16 * 16];
+
+		diatom_port_present(black, 16, 16, (size_t)16 * bpp, g_policy.pixfmt, g_dst, g_filter);
+		return;
+	}
 	if (g_frame_h == g_frame_w * 3 / 2
 	    && (m == DIATOM_SCALE_DS_TOP_FOCUS || m == DIATOM_SCALE_DS_BOTTOM_FOCUS
 	        || (is_overlay(m) && !g_caps.split))) {
@@ -2116,6 +2147,9 @@ static int run_session_inner(const diatom_session *sn)
 	g_frame_pitch = 0;
 	g_frame_fresh = false;
 	g_frame_gpu = false;
+	if (g_progress >= 0) diatom_port_overlay(NULL, 0, 0, 0);   /* the last game was left in the middle of it */
+	g_progress_us = 0;
+	g_progress = -1;
 
 	uint64_t st0 = diatom_port_now_us(), st1, st2, st3, st4;
 
@@ -2396,6 +2430,7 @@ static int run_session_inner(const diatom_session *sn)
 	{
 		uint64_t w0 = diatom_port_now_us();
 		int w;
+		g_progress_us = w0;   /* the first call is part of the wait: over a second in arqN64 when shaders are to be made */
 		g_audio_warmup = true;
 		for (w = 0; w < 3; w++) {
 			core_run();
@@ -2671,7 +2706,12 @@ static int run_session_inner(const diatom_session *sn)
 
 		if (diatom_proto_active()) {
 			diatom_msg m;
-			switch (diatom_proto_poll(&m, 0, true)) {
+			/* One a frame - but all that wait while the core's calls are half a second each (g_progress): a start's
+			 * dozen lines kept the launcher's notice, behind them, off the screen for 5 s. */
+			int left = g_progress >= 0 ? 64 : 1;
+
+			while (left-- > 0 && !stop && !g_pause_requested) switch (diatom_proto_poll(&m, 0, true)) {
+			case DIATOM_MSG_NONE: left = 0; break;
 			case DIATOM_MSG_STOP: stop = true; g_stop_lazy = m.lazy; g_stop_us = diatom_port_now_us(); break;
 			case DIATOM_MSG_FLUSH: diatom_save_now(); diatom_proto_send("FLUSHED"); break;
 			case DIATOM_MSG_QUIT: stop = true; g_quit_requested = true; break;
