@@ -2596,6 +2596,9 @@ static int run_session_inner(const diatom_session *sn)
 				diatom_audio_set_state(DIATOM_AUDIO_ST_LOCK | DIATOM_AUDIO_ST_CATCHUP);
 				if (g_core->audio_status) g_core->audio_status(true, 50, true);
 				core_run();
+				/* A core keeps to what it was told last, and only a port with DIATOM_PORT_FRAMESKIP tells it again below: on
+				 * Android DSperate drew nothing more for the rest of the game (Advance Wars DS after a load, pdroid-e3k.41). */
+				if (g_core->audio_status) g_core->audio_status(true, 50, false);
 				lk_extra = true;
 			}
 			catch_up = false;

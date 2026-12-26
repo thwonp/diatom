@@ -590,14 +590,17 @@ $(BUILD)/audiopace-test: test/audiopace_test.c src/audio.c src/diatom.h
 
 # Which cores have pictures left out when the loop is late, and the pace of a call that covers several frames (TortOS
 # plorpos-0spp.63): the stub core, slowed down, in Diatom built with the frame-skip rule - as an unpaced port, and as a
-# paced one whose present does not wait (the H700's GL window). Silent and headless, about 30 s.
+# paced one whose present does not wait (the H700's GL window). Then a port locked to its panel that has no such rule
+# (Android's): the core is told it is late for the catch-up run alone (pdroid-e3k.41). Silent and headless, about 30 s.
 LATE_BIN  := build/late/diatom
 LATEP_BIN := build/latepaced/diatom
+LOCK_BIN  := build/locked/diatom
 check-lateframes: $(STUB)
 	@env -u MAKEFLAGS CFLAGS=-DDIATOM_PORT_FRAMESKIP $(MAKE) -s PORT=desktop BUILD=build/late $(LATE_BIN)
 	@env -u MAKEFLAGS CFLAGS="-DDIATOM_PORT_FRAMESKIP -DDIATOM_PORT_PACED" $(MAKE) -s PORT=desktop BUILD=build/latepaced \
 	   PORT_EXTRA_desktop=test/pacedport.c $(LATEP_BIN)
-	@python3 test/lateframes.py $(STUB) $(LATE_BIN) $(LATEP_BIN)
+	@env -u MAKEFLAGS $(MAKE) -s PORT=desktop BUILD=build/locked PORT_EXTRA_desktop=test/lockport.c $(LOCK_BIN)
+	@python3 test/lateframes.py $(STUB) $(LATE_BIN) $(LATEP_BIN) --locked $(LOCK_BIN)
 .PHONY: check-lateframes
 
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -

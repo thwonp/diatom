@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Pictures left out for being late, and the pace of calls that cover several frames (TortOS plorpos-0spp.63, plorpos-5usn).
 
-    python3 test/lateframes.py stubcore.so diatom [diatom built as a paced port]
+    python3 test/lateframes.py stubcore.so diatom [diatom built as a paced port] [--locked diatom locked to its panel]
 
 The stub core plays a slow game (STUBCORE_BUSY_MS a call) or one with frame skip on (STUBCORE_CALL frames a call), once
 under its own name and once as PPSSPP. PPSSPP has no picture left out, and its game never runs faster than it should, in
 play, without a sound device and in fast-forward. Any other core is treated as before.
+
+Locked to its panel, Diatom runs the core once more after a slip and tells it that run is late. It has to take that back:
+DSperate drew nothing any more, and Advance Wars DS stood still after a state load (pdroid-e3k.41).
 """
 import os, re, socket, subprocess, sys, tempfile, time
 
@@ -58,7 +61,9 @@ def fast_forward(binary, call, speed, secs, option=""):
 
 stub, save = sys.argv[1], tempfile.TemporaryDirectory(prefix="diatom-late-")
 say = lambda r: " ".join(f"{k} {v:.3f}" if k == "speed" else f"{k} {v}" for k, v in r.items())
-for binary in sys.argv[2:]:
+rest = sys.argv[2:]
+locked = rest.pop(rest.index("--locked") + 1) if "--locked" in rest else None
+for binary in (b for b in rest if b != "--locked"):
     print(binary)
     r = play(binary, "slow", 30, 1, 100)
     check("any other core, 30 ms a frame: pictures left out, as before", r["left_out"] > 50, say(r))
@@ -80,6 +85,14 @@ for binary in sys.argv[2:]:
     check("2 frames a call in 2x fast-forward: 2x", 1.85 < r["speed"] < 2.1, say(r))
     r = fast_forward(binary, "option", 2, 3, "key=ppsspp_frameskip\tvalue=1")
     check("frame skip on, 2x fast-forward: off meanwhile, so 2x", 1.8 < r["speed"] < 2.1, say(r))
+
+if locked:
+    print(locked)
+    r = subprocess.run([locked, "--core", stub, "--frames", "480", "--save", save.name],
+                       env=dict(env("diatom-stub", 0, 1), STUBCORE_LATE="1"), capture_output=True, text=True, timeout=60)
+    m = re.search(r"told late in (\d+) of (\d+) calls, (\d+) in a row", r.stderr)
+    told, calls, row = map(int, m.groups()) if m else (0, 0, 0)
+    check("locked: told late for a catch-up run, and for that one alone", told > 0 and row == 1, m.group(0) if m else r.stderr[-300:])
 
 print("PASS" if not fails else f"{len(fails)} FAILED")
 sys.exit(1 if fails else 0)

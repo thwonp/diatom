@@ -48,6 +48,9 @@
  * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
+ * STUBCORE_LATE=1 takes "the frontend is late" as DSperate does, until told otherwise, and says at the end how many
+ * calls in a row were told so. Every 40th call takes 60 ms, so that a frontend locked to its panel has a frame to catch up.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -248,11 +251,16 @@ static unsigned long long mic_n;
 static int mic_peak;
 static double mic_sq;
 
+static void late_status(bool active, unsigned occupancy, bool underrun);
 bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
 	(void)game;                                  /* content is optional here */
 	crash_configure();
+	if (getenv("STUBCORE_LATE")) {
+		struct retro_audio_buffer_status_callback cb = { late_status };
+		env(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, &cb);
+	}
 	/* A new game starts at frame zero. The core is resident across games
 	 * (ADR-0006), so without this the counter carries over and every fixture
 	 * built on it - the geometry toggle, the crash frame, sysram - means
@@ -308,8 +316,24 @@ static void mic_frame(void)
 	if (n > 0) mic_n += (unsigned long long)n;
 }
 
+static bool late_now;
+static unsigned late_calls, late_all, late_row, late_worst;
+static void late_status(bool active, unsigned occupancy, bool underrun)
+{ (void)occupancy; late_now = active && underrun; }
+static void late_frame(void)
+{
+	if (!getenv("STUBCORE_LATE")) return;
+	late_calls++;
+	late_row = late_now ? late_row + 1 : 0;
+	late_all += late_now;
+	if (late_row > late_worst) late_worst = late_row;
+	if (late_calls % 40 == 0) { struct timespec ts = { 0, 60000000L }; nanosleep(&ts, NULL); }
+}
+
 void retro_unload_game(void)
 {
+	if (getenv("STUBCORE_LATE"))
+		fprintf(stderr, "stubcore: told late in %u of %u calls, %u in a row\n", late_all, late_calls, late_worst);
 	if (!mic) return;
 	fprintf(stderr, "stubcore: mic %llu samples, peak %d, rms %.0f\n",
 	        mic_n, mic_peak, mic_n ? sqrt(mic_sq / (double)mic_n) : 0.0);
@@ -381,6 +405,7 @@ void retro_run(void)
 	size_t n, i;
 	int16_t held;
 
+	late_frame();
 	mic_frame();
 	/* Die from inside retro_run, on a frame late enough that RUNNING has long
 	 * gone out and the frontend is in its steady loop. Doing it on frame 0
