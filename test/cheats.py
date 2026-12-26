@@ -12,7 +12,7 @@ tmpd = tempfile.TemporaryDirectory(prefix="diatom-cheats-")
 T = tmpd.name
 LOG, SOCK, RAM = f"{T}/log", f"{T}/sock", f"{T}/ram"
 ENV = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software",
-           SDL_AUDIODRIVER="dummy", STUBCORE_CHEATLOG=LOG, STUBCORE_RAM=RAM, STUBCORE_MAP="1")
+           SDL_AUDIODRIVER="dummy", STUBCORE_CHEATLOG=LOG, STUBCORE_RAM=RAM, STUBCORE_MAP="1", STUBCORE_PSP=f"{T}/psp")
 p = subprocess.Popen([f"{ROOT}/build/desktop/diatom", "--socket", SOCK, "--save", T],
                      env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 atexit.register(p.kill)
@@ -175,5 +175,22 @@ run()
 send("CHEEVOS", "CHEEVOS"); time.sleep(0.2)
 check("one sent between games is in neither", (ram(none), calls()), (none, []))
 stop()
+
+# PPSSPP keeps its codes in a file and reads it back at each one, a line of its
+# own longer every time: numbered from 0, only the last code is left.
+put("psp", "")
+run("\tcheats=" + put("three", "_L 0x1 0x1\n_L 0x2 0x2\n_L 0x3 0x3\n"))
+time.sleep(0.2)
+kept = ["head"]
+for l in calls():
+    if l == "clear": kept = ["head"]
+    if l[:1].isdigit():
+        i, code = int(l.split()[0]) + 1, l.split(" ", 2)[2]
+        if i < len(kept): kept[i] = code
+        else: kept.append(code)
+        kept.insert(0, "head")
+check("PPSSPP keeps every code", [k for k in kept if k != "head"], ["_L 0x1 0x1", "_L 0x2 0x2", "_L 0x3 0x3"])
+stop()
+os.unlink(f"{T}/psp")
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

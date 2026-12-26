@@ -28,6 +28,8 @@ static void forget(void)
 	diatom_pokes_clear();
 }
 
+#define PPSSPP_FIRST 1000000u   /* past the end of any file */
+
 static bool usable(const diatom_core *c)
 {
 	return c && c->game_loaded && c->cheat_reset && c->cheat_set;
@@ -55,14 +57,19 @@ void diatom_cheats_apply(diatom_core *c)
 {
 	if (!g_n || !usable(c)) return;
 	if ((g_waiting = booting(c))) return;
+	unsigned first = 0;
 	/* PPSSPP runs no code until this option of its own is on. It is this
-	 * game's, dropped with the rest of its options. */
-	if (diatom_options_get("ppsspp_cheats"))
+	 * game's, dropped with the rest of its options. It also miscounts the
+	 * codes in its file: numbered from 0, each takes the place of the one
+	 * before and only the last is left. A number past the end is added. */
+	if (diatom_options_get("ppsspp_cheats")) {
 		diatom_options_set("ppsspp_cheats", "enabled");
+		first = PPSSPP_FIRST;
+	}
 	/* Reset first: a core may keep codes where a crash leaves them (PPSSPP's
 	 * are a file). */
 	c->cheat_reset();
-	for (int i = 0; i < g_n; i++) c->cheat_set((unsigned)i, true, g_code[i]);
+	for (int i = 0; i < g_n; i++) c->cheat_set(first + (unsigned)i, true, g_code[i]);
 	g_given = true;
 }
 

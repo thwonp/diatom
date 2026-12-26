@@ -60,6 +60,7 @@
  *
  * Test fixture. Not part of Diatom's runtime.
  */
+#include <unistd.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -126,6 +127,11 @@ void retro_set_environment(retro_environment_t cb)
 	env = cb;
 	if (getenv("STUBCORE_CALL") && !strcmp(getenv("STUBCORE_CALL"), "option")) {
 		static const struct retro_variable v[] = { { "ppsspp_frameskip", "Frameskip; disabled|1|2" }, { NULL, NULL } };
+		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
+	}
+	/* PPSSPP's cheats option, while this file is there. */
+	if (getenv("STUBCORE_PSP") && !access(getenv("STUBCORE_PSP"), F_OK)) {
+		static const struct retro_variable v[] = { { "ppsspp_cheats", "Cheats; disabled|enabled" }, { NULL, NULL } };
 		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
 	}
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
