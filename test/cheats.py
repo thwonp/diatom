@@ -191,6 +191,21 @@ for l in calls():
         kept.insert(0, "head")
 check("PPSSPP keeps every code", [k for k in kept if k != "head"], ["_L 0x1 0x1", "_L 0x2 0x2", "_L 0x3 0x3"])
 stop()
+
+# PPSSPP runs none of them until it has read its option as on, which it does
+# when told that one has changed. Whatever is done in one pause, it is told.
+def told(name, *msgs):
+    run()
+    send("PAUSE", "PAUSED"); calls()
+    for m in msgs: send(m, "CHEATS", "LOADED", "RESETDONE", "ERROR")
+    s.sendall(b"RESUME\n"); time.sleep(0.3)
+    check(name, [l for l in calls() if l.startswith("option")], ["option enabled"])
+    stop()
+one, two = (f"SETCHEATS\tpath={put(*a)}" for a in (("p1", "_L 0x1 0x1\n"), ("p2", "_L 0x1 0x1\n_L 0x2 0x2\n")))
+told("PPSSPP is told of its option", one)
+told("also with a second cheat in the same pause", one, two)
+told("also with a state load after it", one, f"LOAD\tpath={state}")
+told("also with a reset after it", one, "RESET")
 os.unlink(f"{T}/psp")
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

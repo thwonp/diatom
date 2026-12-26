@@ -299,6 +299,8 @@ const char *diatom_options_get(const char *key)
 	return (o && o->value[0]) ? o->value : NULL;
 }
 
+bool diatom_options_has(const char *key) { return find(key) != NULL; }
+
 /* Forget every value the launcher asked for. Called when a game ends, so the
  * next one starts from the core's own defaults plus whatever the launcher sends
  * for THAT game.

@@ -41,7 +41,7 @@ static bool usable(const diatom_core *c)
  * size it answers with before it has a GPU. */
 static bool booting(diatom_core *c)
 {
-	return diatom_options_get("ppsspp_cheats") &&
+	return diatom_options_has("ppsspp_cheats") &&
 	       c->serialize_size() == (size_t)128 << 20;
 }
 
@@ -62,7 +62,7 @@ void diatom_cheats_apply(diatom_core *c)
 	 * game's, dropped with the rest of its options. It also miscounts the
 	 * codes in its file: numbered from 0, each takes the place of the one
 	 * before and only the last is left. A number past the end is added. */
-	if (diatom_options_get("ppsspp_cheats")) {
+	if (diatom_options_has("ppsspp_cheats")) {
 		diatom_options_set("ppsspp_cheats", "enabled");
 		first = PPSSPP_FIRST;
 	}

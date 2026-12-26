@@ -129,7 +129,7 @@ void retro_set_environment(retro_environment_t cb)
 		static const struct retro_variable v[] = { { "ppsspp_frameskip", "Frameskip; disabled|1|2" }, { NULL, NULL } };
 		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
 	}
-	/* PPSSPP's cheats option, while this file is there. */
+	/* PPSSPP's cheats option, while this file is there: read as it reads it, at load and after "updated". */
 	if (getenv("STUBCORE_PSP") && !access(getenv("STUBCORE_PSP"), F_OK)) {
 		static const struct retro_variable v[] = { { "ppsspp_cheats", "Cheats; disabled|enabled" }, { NULL, NULL } };
 		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
@@ -297,6 +297,7 @@ static void ram_dump(void)
 
 static void ram_old(void) { if (getenv("STUBCORE_RAM")) memset(sysram + 16, 0, 16); }
 
+static void psp_read(void);
 bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
@@ -340,6 +341,7 @@ bool retro_load_game(const struct retro_game_info *game)
 			mic = NULL;
 		}
 	}
+	psp_read();
 	return env && env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
 }
 bool retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n)
@@ -381,6 +383,13 @@ void retro_unload_game(void)
 	        mic_n, mic_peak, mic_n ? sqrt(mic_sq / (double)mic_n) : 0.0);
 	mic_if.close_mic(mic);
 	mic = NULL;
+}
+/* What it reads goes in STUBCORE_CHEATLOG. */
+static void psp_read(void)
+{
+	struct retro_variable v = { "ppsspp_cheats", NULL };
+
+	if (env && env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value) cheat_log("option %s\n", v.value);
 }
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }
 
@@ -451,6 +460,11 @@ void retro_run(void)
 
 	mic_frame();
 	ram_dump();
+	if (getenv("STUBCORE_PSP")) {
+		bool updated = false;
+
+		if (env(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) psp_read();
+	}
 	/* Die from inside retro_run, on a frame late enough that RUNNING has long
 	 * gone out and the frontend is in its steady loop. Doing it on frame 0
 	 * would land during the warmup and prove less. */
