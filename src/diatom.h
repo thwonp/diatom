@@ -79,6 +79,9 @@ typedef struct {
 	bool   (*unserialize)(const void *, size_t);
 	void  *(*get_memory_data)(unsigned);
 	size_t (*get_memory_size)(unsigned);
+	void   (*cheat_reset)(void);                       /* NULL if absent, as below */
+	void   (*cheat_set)(unsigned, bool, const char *);
+	int    (*cheat_failed)(unsigned);                  /* not libretro's: our fake-08 has it */
 } diatom_core;
 
 /* zip.c - launcher libraries arrive zipped, one ROM per archive */
@@ -235,6 +238,8 @@ typedef enum {
 	DIATOM_MSG_OVERLAY,    /* composite `path` over the game for `count` ms */
 	DIATOM_MSG_CHEEVOS,    /* report the achievement set and what has fired */
 	DIATOM_MSG_SETCHEEVOS, /* load a set from `path`; empty unloads */
+	DIATOM_MSG_CHEATS,     /* report how many codes are on, and which failed */
+	DIATOM_MSG_SETCHEATS,  /* the codes that are on, from `path`; empty = none */
 	DIATOM_MSG_AUDIO,      /* report where sound is going */
 	DIATOM_MSG_SETAUDIO,   /* send it to `device`; empty means the default */
 	DIATOM_MSG_MUTE,       /* report whether the output is being held off */
@@ -296,8 +301,9 @@ typedef struct {
 	 * is not optional for them: an RA address is an offset into a per-console
 	 * space, so 0x06f3 means nothing until the launcher says which console. */
 	char cheevos[1024];    /* RUN: a set to watch from the first frame */
+	char cheats[1024];     /* RUN: codes on from the start, plorpos-4a6l */
 	int  console;          /* RUN / SETCHEEVOS */
-	char path[1024];       /* SAVE / LOAD / SETCHEEVOS */
+	char path[1024];       /* SAVE / LOAD / SETCHEEVOS / SETCHEATS */
 	char key[80];          /* SETOPT */
 	char value[128];       /* SETOPT */
 	char map[512];         /* SETMAP */

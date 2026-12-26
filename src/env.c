@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "cheevos.h"
+#include "pokes.h"
 #include "diatom.h"
 #include "stylus.h"
 #include "dpadstick.h"
@@ -562,6 +563,7 @@ static bool env_cb(unsigned cmd, void *data)
 	 * the duration of this call. */
 	case MASK(RETRO_ENVIRONMENT_SET_MEMORY_MAPS):
 		diatom_cheevos_note_map(data);
+		diatom_pokes_note_map(data);
 		return true;
 	case MASK(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS):
 		diatom_cheevos_note_support(data ? *(const bool *)data : true);

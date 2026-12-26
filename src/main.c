@@ -29,6 +29,7 @@
 #include <sys/prctl.h>   /* the thread's name, on_crash */
 #endif
 
+#include "cheats.h"
 #include "cheevos.h"
 #include "diatom.h"
 #include "hotkeys.h"
@@ -67,6 +68,7 @@ typedef struct diatom_session {
 	const char   *shots;      /* the screenshot hotkey's folder, plorpos-gkd.86.2 */
 	const char   *firmware;   /* what the launcher says this content needs */
 	const char   *cheevos;    /* an achievement set to watch, ADR-0026 */
+	const char   *cheats;     /* codes that are on, plorpos-4a6l */
 	int           console;    /* which console's address space it is written against */
 	int           disc;       /* image to start an .m3u on, -1 = the core's choice */
 	long          limit;
@@ -1150,8 +1152,13 @@ static void forget_history(void)
 
 static bool load_state(const char *path)
 {
+	bool ok;
+
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-	if (!diatom_state_load(g_core, path)) return false;
+	diatom_cheats_lift(g_core);
+	ok = diatom_state_load(g_core, path);
+	diatom_cheats_apply(g_core);
+	if (!ok) return false;
 	forget_history();
 	return true;
 }
@@ -1305,7 +1312,9 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			 * the BIOS shell (plorpos-gkd.47.1). */
 			diatom_disk_close(g_core);
 			diatom_disk_settle(g_core);
+			diatom_cheats_lift(g_core);
 			g_core->reset();
+			diatom_cheats_apply(g_core);
 			/* Same reason as a state load, one step further: the game is
 			 * back at the title screen and nothing in progress survived. */
 			forget_history();
@@ -1877,6 +1886,7 @@ static void rewind_hw_off(void)
  * believing in a disc that is not in the drive. */
 static void disc_set(const diatom_msg *m)
 {
+	diatom_cheats_lift(g_core);
 	if (m->index < 0 || !diatom_disk_swap(g_core, (unsigned)m->index)) {
 		diatom_proto_send("ERROR\tcode=bad_disc\tmsg=%d", m->index);
 	} else {
@@ -1888,6 +1898,7 @@ static void disc_set(const diatom_msg *m)
 		diatom_rewind_clear();
 		g_rewind_active = false;
 	}
+	diatom_cheats_apply(g_core);
 	disc_emit();
 }
 
@@ -1937,6 +1948,14 @@ static bool state_plane_msg(const diatom_msg *m)
 		if (m->console) diatom_cheevos_set_console((unsigned)m->console);
 		diatom_cheevos_load(m->path);
 		diatom_cheevos_emit();
+		return true;
+	case DIATOM_MSG_CHEATS: diatom_cheats_emit(g_core); return true;
+	case DIATOM_MSG_SETCHEATS:
+		/* Answered with the count, so a launcher can tell a list that is on
+		 * from a file that would not open. */
+		if (diatom_cheats_load(g_core, m->path) < 0)
+			diatom_proto_send("ERROR\tcode=bad_cheats\tmsg=%s", m->path);
+		else diatom_cheats_emit(g_core);
 		return true;
 	case DIATOM_MSG_SPEED:
 		diatom_proto_send("SPEED\tspeed=%d", g_ff_speed);
@@ -2382,6 +2401,10 @@ static int run_session_inner(const diatom_session *sn)
 			present_frame(true);
 		}
 		g_audio_warmup = false;
+		/* After the first frames, so every core is up and a resumed state is
+		 * in memory before a code reads what it replaces.
+		 * With none too: what came while idle was for no game. */
+		diatom_cheats_load(g_core, sn->cheats);
 		st4 = diatom_port_now_us();
 		printf("diatom: warmup 3 frames in %.1f ms\n", (st4 - w0) / 1000.0);
 		/* One line a game: where RUN to first frame went (2wl.12). */
@@ -2533,6 +2556,7 @@ static int run_session_inner(const diatom_session *sn)
 		 * conditions compare against the previous frame, so they have to be
 		 * evaluated once per frame, here, and not over a socket at 10Hz. */
 		diatom_cheevos_frame();
+		diatom_cheats_tick(g_core);
 
 		/* ADR-0011 locked the rect and never moved it. That is right when the
 		 * load-time geometry is the mode the game runs in and the change is an
@@ -2690,7 +2714,9 @@ static int run_session_inner(const diatom_session *sn)
 			case DIATOM_MSG_RESET:
 				diatom_disk_close(g_core);
 				diatom_disk_settle(g_core);
+				diatom_cheats_lift(g_core);
 				g_core->reset();
+				diatom_cheats_apply(g_core);
 				/* Same reason as a state load, one step further: the game
 				 * is back at the title screen and nothing in progress
 				 * survived. */
@@ -3150,6 +3176,7 @@ static int run_session_inner(const diatom_session *sn)
 		       diatom_audio_ratio_drift() * 100.0, 0.5);
 	}
 
+	diatom_cheats_farewell(g_core);
 	diatom_core_stop(g_core);
 	/* No dlclose. Ever. ADR-0006. */
 
@@ -3274,7 +3301,7 @@ int main(int argc, char **argv)
 	const char *display = "stretch", *filter = "nearest";
 	const char *state_load = NULL, *older = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
 	const char *shots = NULL;
-	const char *preview_path = NULL, *cheevos_path = NULL;
+	const char *preview_path = NULL, *cheevos_path = NULL, *cheats_path = NULL;
 	const char *sock = getenv("DIATOM_SOCKET");
 	const char *cores_dir = NULL, *shader = NULL;
 	bool list_options = false;
@@ -3302,6 +3329,7 @@ int main(int argc, char **argv)
 		 * set can be exercised on the desktop with no launcher at all, which
 		 * is how anything here gets debugged. */
 		else if (!strcmp(argv[i], "--cheevos") && i + 1 < argc) cheevos_path = argv[++i];
+		else if (!strcmp(argv[i], "--cheats") && i + 1 < argc) cheats_path = argv[++i];
 		else if (!strcmp(argv[i], "--console") && i + 1 < argc)
 			console = (int)strtol(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--disc") && i + 1 < argc)
@@ -3474,6 +3502,7 @@ int main(int argc, char **argv)
 			sn.exit_preview = m.exit_preview[0] ? m.exit_preview : NULL;
 			sn.shots      = m.shots[0]      ? m.shots      : NULL;
 			sn.cheevos    = m.cheevos[0]    ? m.cheevos    : NULL;
+			sn.cheats     = m.cheats[0]     ? m.cheats     : NULL;
 			sn.console    = m.console;
 			sn.disc       = m.disc;
 			sn.mode   = start_mode;
@@ -3535,7 +3564,7 @@ int main(int argc, char **argv)
 			.core = core_path, .rom = rom_path, .shot = shot_path,
 			.state_load = state_load, .older = older, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
-			.cheevos = cheevos_path, .console = console, .disc = disc,
+			.cheevos = cheevos_path, .cheats = cheats_path, .console = console, .disc = disc,
 			.limit = limit, .mode = start_mode, .filter = start_filter,
 			.list_only = list_options,
 		};
