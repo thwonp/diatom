@@ -45,7 +45,8 @@ static bool lock_held(void)
 	return r;
 }
 static int g_syncs, g_syncs_held;
-int fsync(int fd) { g_syncs++; g_syncs_held += lock_held(); return (int)syscall(SYS_fsync, fd); }
+static _Atomic bool g_slow;   /* a write does not end while this is set */
+int fsync(int fd) { while (g_slow) usleep(1000); g_syncs++; g_syncs_held += lock_held(); return (int)syscall(SYS_fsync, fd); }
 
 /* ---- the fake core -------------------------------------------------------- */
 #define SZ 1000
@@ -654,7 +655,13 @@ int main(void)
 	/* 8a. the lock is held while a state is written, on the thread too, and free after it. */
 	fresh(); g_syncs = g_syncs_held = 0;
 	diatom_state_save(&g_core, g_state);
-	diatom_state_save_lazy(&g_core, g_state); diatom_state_wait();
+	for (int i = 0; i < 20; i++) {   /* from the return on, whether the thread has run or not */
+		g_slow = true;
+		diatom_state_save_lazy(&g_core, g_state);
+		CHECK(lock_held(), "saving lock held as the lazy save returns");
+		g_slow = false;
+		diatom_state_wait();
+	}
 	CHECK(g_syncs >= 2 && g_syncs_held == g_syncs, "saving lock held in %d of %d writes", g_syncs_held, g_syncs);
 	CHECK(!lock_held(), "and free afterwards");
 
