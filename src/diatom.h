@@ -385,7 +385,7 @@ void diatom_proto_emit_fatal(const char *line);
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path);
 void diatom_save_rtc_hold(void);    /* before each core_run(); rtcfile.h */
 void diatom_save_rtc_release(void); /* and after it */
-void diatom_save_tick(void);       /* once per frame; may schedule a write */
+bool diatom_save_tick(void);       /* once per frame; true when it scheduled a write */
 void diatom_save_now(void);        /* synchronous, through the writer; FLUSH */
 void diatom_save_kick(void);       /* queues a write if SRAM changed, never waits; PAUSE */
 void diatom_save_flush(void);      /* synchronous; exit and signal paths */
@@ -399,6 +399,9 @@ void diatom_state_wait(void);
 /* The launcher's "still saving" lock (save.c), over the EXIT and a socket about to close. */
 void diatom_saving_hold(void);
 void diatom_saving_release(void);
+/* Serialised now, everything else behind, its picture too: for a game that is not to stop for it. */
+bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_t pic_n, const char *pic_path);
+bool diatom_save_writing(void);      /* a save or a state is being written */
 void diatom_save_crash_wait(void);   /* in a crash handler: until no other thread writes a save, 60 s at most */
 void diatom_proto_shut(void);        /* the same place: nobody can reach this process any more */
 #endif

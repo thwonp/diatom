@@ -12,6 +12,8 @@
 void diatom_android_wake_fd(int fd);
 /* True once each time the app goes to the background: pause and save. */
 bool diatom_android_take_background(void);
+/* The app's window has not got the focus. */
+bool diatom_android_unfocused(void);
 /* True once when the surface's size changed; the caps hold the new one. */
 bool diatom_android_take_resize(void);
 /* A HW core's last frame (w x h) is black; false with no such frame. */

@@ -225,19 +225,15 @@ static void frame_from_gpu(void)
  * reads, top-down rows because that is what BMP wants for a positive height...
  * negative height, rather - top-down needs biHeight < 0, and getting that
  * wrong renders every card upside down. */
-static bool write_preview(const char *path)
+static bool preview_to(FILE *f)
 {
-	FILE *f;
-	unsigned char hdr[54];
+	unsigned char hdr[54], *line;
 	int w = g_frame_w, h = g_frame_h, y, x;
 	size_t row = (size_t)w * 3, pad = (4 - (row & 3)) & 3;
 	unsigned int size = 54 + (unsigned int)((row + pad) * (size_t)h);
 
-	frame_from_gpu();
-	if (!g_frame || w <= 0 || h <= 0) return false;
-	f = fopen(path, "wb");
-	if (!f) return false;
-
+	line = calloc(1, row + pad);     /* by the row: a write for each pixel was 7-15 ms of a running game */
+	if (!line) { fclose(f); return false; }
 	memset(hdr, 0, sizeof hdr);
 	hdr[0] = 'B'; hdr[1] = 'M';
 	hdr[2]  = (unsigned char)size;       hdr[3]  = (unsigned char)(size >> 8);
@@ -254,9 +250,9 @@ static bool write_preview(const char *path)
 	for (y = h - 1; y >= 0; y--) {
 		const unsigned char *src = (const unsigned char *)g_frame
 		                         + (size_t)y * g_frame_pitch;
-		unsigned char px[3] = { 0, 0, 0 };
+		unsigned char *px = line;
 
-		for (x = 0; x < w; x++) {
+		for (x = 0; x < w; x++, px += 3) {
 			if (g_policy.pixfmt == DIATOM_PIX_RGB565) {
 				unsigned v = ((const unsigned short *)src)[x];
 				px[2] = (unsigned char)(((v >> 11) & 0x1f) * 255 / 31);
@@ -268,12 +264,22 @@ static bool write_preview(const char *path)
 				px[1] = (unsigned char)(v >> 8);
 				px[0] = (unsigned char)v;
 			}
-			fwrite(px, 1, 3, f);
 		}
-		if (pad) { unsigned char z[3] = {0,0,0}; fwrite(z, 1, pad, f); }
+		fwrite(line, 1, row + pad, f);
 	}
-	fclose(f);
-	return true;
+	free(line);
+	return fclose(f) == 0;
+}
+
+static bool write_preview(const char *path)
+{
+	FILE *f;
+
+	frame_from_gpu();
+	if (!g_frame || g_frame_w <= 0 || g_frame_h <= 0) return false;
+	f = fopen(path, "wb");
+	if (!f) return false;
+	return preview_to(f);
 }
 
 static diatom_port_caps g_caps;
@@ -1235,6 +1241,7 @@ static bool take_pause_request(void)
 
 #if defined(PLATFORM_ANDROID)
 static bool g_backgrounded;   /* this pause is the app going to the background, or the launcher gone */
+static uint64_t g_saved_us;   /* the start, or the last save made because the app was left */
 
 /* The app is in the background, or its main process is gone, and Android may
  * kill this one too without a word: what an exit would have written, written
@@ -1247,8 +1254,41 @@ static void background_save(const diatom_session *sn)
 		if (!sn->state_exit || !diatom_state_save(g_core, sn->state_exit)) return;
 		if (sn->exit_preview) write_preview(sn->exit_preview);
 		g_exit_saved = true;
+		g_saved_us = diatom_port_now_us();
 	}
 	diatom_proto_send("SAVED\tpath=%s", sn->state_exit);
+}
+
+/* The app's window lost the focus and the game plays on. It may be Recents, out
+ * of which Android 12 and 13 kill both processes with no onStop before it
+ * (pdroid-40n.23), or only the notification shade: so the game does not pause
+ * and the frame does not wait for the card. Once for each loss, and again when
+ * the game's own save went to the card since: a state older than that is not
+ * resumed. 5 s apart, and not while a disc tray is open. */
+#define FOCUS_SAVE_US 5000000u
+static bool g_focus_saved;
+static void focus_save(const diatom_session *sn)
+{
+	uint64_t t0 = diatom_port_now_us(), t1;
+	char    *pic = NULL;
+	size_t   n = 0;
+	FILE    *f;
+
+	if (!diatom_android_unfocused()) { g_focus_saved = false; return; }
+	if (g_focus_saved || t0 - g_saved_us < FOCUS_SAVE_US || g_core->disk_close_in > 0 || diatom_save_writing()) return;
+	if (sn->exit_preview) {
+		frame_from_gpu();
+		if (g_frame && g_frame_w > 0 && g_frame_h > 0 && (f = open_memstream(&pic, &n)) && !preview_to(f)) {
+			free(pic);
+			pic = NULL;
+		}
+	}
+	t1 = diatom_port_now_us();
+	g_focus_saved = true;
+	g_saved_us = t1;
+	if (diatom_state_save_behind(g_core, sn->state_exit, pic, n, sn->exit_preview))
+		fprintf(stderr, "diatom: focus lost, saving behind the game: picture %.1f ms, state %.1f ms\n",
+		        (t1 - t0) / 1000.0, (diatom_port_now_us() - t1) / 1000.0);
 }
 #endif
 
@@ -1307,7 +1347,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 		diatom_msg m;
 
 #if defined(PLATFORM_ANDROID)
-		if (diatom_android_take_background()) background_save(sn);
+		if (diatom_android_take_background() || (diatom_android_unfocused() && !g_exit_saved)) background_save(sn);
 		/* A launcher that connects now is a new one (its process died): it
 		 * must hear that a game is up, or its RUN would go unread here. */
 		switch (diatom_proto_poll(&m, -1, true)) {
@@ -2168,7 +2208,8 @@ static int run_session_inner(const diatom_session *sn)
 
 	/* Per-game state that must not carry over from the previous session. */
 #if defined(PLATFORM_ANDROID)
-	g_exit_saved = g_backgrounded = false;
+	g_exit_saved = g_backgrounded = g_focus_saved = false;
+	g_saved_us = diatom_port_now_us();
 #endif
 	memset(g_stat, 0, sizeof g_stat);
 	g_frame_w = g_frame_h = 0;
@@ -2779,7 +2820,11 @@ static int run_session_inner(const diatom_session *sn)
 		/* The capture's serialize (3 ms on the Brick, every few frames) belongs in the slack after the frame is published,
 		 * not in front of it: there it costs the next frame a fraction of a ms instead of this one a vsync. */
 		if (vlock && g_frame_fresh && !g_rewind_active) diatom_rewind_capture(g_core);
+#if defined(PLATFORM_ANDROID)
+		if (diatom_save_tick()) g_focus_saved = false;
+#else
 		diatom_save_tick();
+#endif
 
 		if (diatom_proto_active()) {
 			diatom_msg m;
@@ -2998,6 +3043,9 @@ static int run_session_inner(const diatom_session *sn)
 		 * session's minimum and pin rate control at full deviation, neither of
 		 * which happened during play. */
 		if (stop) break;
+#if defined(PLATFORM_ANDROID)
+		focus_save(sn);
+#endif
 		prev_buttons = buttons;
 
 		{
