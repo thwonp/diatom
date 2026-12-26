@@ -162,6 +162,16 @@ void diatom_proto_emit_fatal(const char *line)
 	}
 }
 
+#if defined(PLATFORM_ANDROID)
+/* shutdown() is on the safe list. The launcher sees the end at once, and a
+ * connect is refused, while this process still waits for a save. */
+void diatom_proto_shut(void)
+{
+	if (g_conn   >= 0) shutdown(g_conn, SHUT_RDWR);
+	if (g_listen >= 0) shutdown(g_listen, SHUT_RDWR);
+}
+#endif
+
 /* Fill `out` from one complete line. Unknown keys are skipped silently. */
 static void parse_line(char *line, diatom_msg *out)
 {
@@ -360,6 +370,10 @@ diatom_msg_kind diatom_proto_poll(diatom_msg *out, int timeout_ms, bool running)
 	if (g_wake >= 0) { p[n].fd = g_wake;  p[n].events = POLLIN; wi = n++; }
 
 	if (poll(p, (nfds_t)n, timeout_ms) <= 0) return DIATOM_MSG_NONE;
+#if defined(PLATFORM_ANDROID)
+	/* Another thread crashed and shut it (diatom_proto_shut): the end comes. */
+	if (p[li].revents & POLLHUP) for (;;) pause();
+#endif
 
 	/* Drained and thrown away. The only information a wake byte carries is
 	 * that this call should return so the caller can look at its flags. */

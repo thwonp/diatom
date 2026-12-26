@@ -459,6 +459,13 @@ static void on_crash(int sig)
 				break;
 			}
 
+#if defined(PLATFORM_ANDROID)
+	/* The last game's exit state may still be on its way to the card, on a
+	 * thread of its own (pdroid-e3k.61). */
+	diatom_proto_shut();
+	diatom_save_crash_wait();
+#endif
+
 	/* Then die of the original signal with its original disposition. Anything
 	 * else lies about how the process ended: the wait status is how a
 	 * supervisor tells a crash from a clean stop, and the core dump is how
@@ -490,11 +497,13 @@ static void on_crash(int sig)
  * for: after a normal EXIT there is nothing left to say. */
 static void on_exit_hook(void)
 {
-	if (g_phase == PHASE_IDLE) return;
 	if (g_phase == PHASE_RUNNING)
 		diatom_proto_send("EXIT\treason=crash\tmsg=core called exit");
-	else
+	else if (g_phase != PHASE_IDLE)
 		diatom_proto_send("ERROR\tcode=crash\tmsg=core called exit");
+#if defined(PLATFORM_ANDROID)
+	diatom_save_crash_wait();   /* as on_crash: told first, then the wait */
+#endif
 }
 
 /* 64 KB, a fixed size rather than SIGSTKSZ: since glibc 2.34 that expands to a
@@ -2225,6 +2234,9 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_cheevos_set_console((unsigned)sn->console);
 
 	if (!diatom_core_start(g_core, sn->rom, sn->disc)) {
+#if defined(PLATFORM_ANDROID)
+		diatom_saving_hold();   /* as at the EXIT: this process may be about to go */
+#endif
 		/* Say the firmware was found, so a launcher that reports this does not
 		 * send someone hunting for a BIOS they already have. */
 		if (sn->firmware && *sn->firmware)
@@ -2893,6 +2905,8 @@ static int run_session_inner(const diatom_session *sn)
 
 #if defined(PLATFORM_ANDROID)
 		if (diatom_android_take_background() && diatom_proto_active()) g_backgrounded = g_pause_requested = true;
+		/* Told to STOP in the frame before: the launcher waits for the EXIT, not for a tap read late. */
+		if (stop) menu_now = switcher_now = g_backgrounded = g_pause_requested = false;
 #endif
 		if (menu_now || switcher_now || take_pause_request()) {
 #if defined(PLATFORM_ANDROID)
@@ -3313,6 +3327,9 @@ static int run_session_inner(const diatom_session *sn)
 		       g_terminate ? ", terminated by signal on the way" : "");
 		g_stop_us = 0;
 	}
+#if defined(PLATFORM_ANDROID)
+	diatom_saving_hold();
+#endif
 	diatom_proto_send("EXIT\treason=user");
 	return 0;
 }
@@ -3642,6 +3659,11 @@ int main(int argc, char **argv)
 				}
 			}
 #endif
+#if defined(PLATFORM_ANDROID)
+			/* Leaving: the launcher waits until the socket is gone, or it
+			 * would send the next game into it. */
+			if (!g_recycle && !g_terminate && !g_quit_requested) diatom_saving_release();
+#endif
 		}
 		/* A resident that leaves says why: between games the launcher only
 		 * sees the socket close (plorpos-44vk). */
@@ -3649,6 +3671,9 @@ int main(int argc, char **argv)
 		else if (g_quit_requested) printf("diatom: resident leaving on QUIT\n");
 		fflush(stdout);
 		diatom_proto_close();
+#if defined(PLATFORM_ANDROID)
+		diatom_saving_release();
+#endif
 	} else {
 		/* Named, not positional. A positional list mis-assigns silently the
 		 * moment a field is added in the middle, and this one has grown

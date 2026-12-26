@@ -393,6 +393,13 @@ bool diatom_state_save(diatom_core *c, const char *path);
  * Everything that touches a state file waits for it first (plorpos-2wl.12). */
 bool diatom_state_save_lazy(diatom_core *c, const char *path);
 void diatom_state_wait(void);
+#if defined(PLATFORM_ANDROID)
+/* The launcher's "still saving" lock (save.c), over the EXIT and a socket about to close. */
+void diatom_saving_hold(void);
+void diatom_saving_release(void);
+void diatom_save_crash_wait(void);   /* in a crash handler: until no other thread writes a save, 60 s at most */
+void diatom_proto_shut(void);        /* the same place: nobody can reach this process any more */
+#endif
 bool diatom_state_load(diatom_core *c, const char *path);
 /* The load at a launch: not done when the game's .srm changed since the state
  * was made. The state then moves to `older`, a free slot ("" = none). */

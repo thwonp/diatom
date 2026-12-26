@@ -479,12 +479,19 @@ $(BUILD)/rewind-test-tsan: $(REWIND_TEST_SRC) src/rewind.h
 # (plorpos-a1r). Host compiler.
 # Cross-version state loading: save.c's allowlist, rollback, toast and the
 # `.loading` marker, against a fake core. Host compiler.
-check-statecompat: $(BUILD)/statecompat-test
+# The second build is Android's: its saving lock, a crash during a write, another core's state.
+check-statecompat: $(BUILD)/statecompat-test $(BUILD)/statecompat-test-android
 	@./$(BUILD)/statecompat-test
+	@./$(BUILD)/statecompat-test-android
 
 $(BUILD)/statecompat-test: test/statecompat_test.c src/save.c src/diatom.h $(LZ4_DIR)/lz4.c
 	@mkdir -p $(BUILD)
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/statecompat_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
+
+$(BUILD)/statecompat-test-android: test/statecompat_test.c src/save.c src/diatom.h $(LZ4_DIR)/lz4.c
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -DPLATFORM_ANDROID -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/statecompat_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-statecompat
 
