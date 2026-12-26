@@ -370,6 +370,10 @@ diatom_msg_kind diatom_proto_poll(diatom_msg *out, int timeout_ms, bool running)
 	if (g_wake >= 0) { p[n].fd = g_wake;  p[n].events = POLLIN; wi = n++; }
 
 	if (poll(p, (nfds_t)n, timeout_ms) <= 0) return DIATOM_MSG_NONE;
+#if defined(PLATFORM_ANDROID)
+	/* Another thread crashed and shut it (diatom_proto_shut): the end comes. */
+	if (p[li].revents & POLLHUP) for (;;) pause();
+#endif
 
 	/* Drained and thrown away. The only information a wake byte carries is
 	 * that this call should return so the caller can look at its flags. */
