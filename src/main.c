@@ -227,11 +227,13 @@ static void frame_from_gpu(void)
  * wrong renders every card upside down. */
 static bool preview_to(FILE *f)
 {
-	unsigned char hdr[54];
+	unsigned char hdr[54], *line;
 	int w = g_frame_w, h = g_frame_h, y, x;
 	size_t row = (size_t)w * 3, pad = (4 - (row & 3)) & 3;
 	unsigned int size = 54 + (unsigned int)((row + pad) * (size_t)h);
 
+	line = calloc(1, row + pad);     /* by the row: a write for each pixel was 7-15 ms of a running game */
+	if (!line) { fclose(f); return false; }
 	memset(hdr, 0, sizeof hdr);
 	hdr[0] = 'B'; hdr[1] = 'M';
 	hdr[2]  = (unsigned char)size;       hdr[3]  = (unsigned char)(size >> 8);
@@ -248,9 +250,9 @@ static bool preview_to(FILE *f)
 	for (y = h - 1; y >= 0; y--) {
 		const unsigned char *src = (const unsigned char *)g_frame
 		                         + (size_t)y * g_frame_pitch;
-		unsigned char px[3] = { 0, 0, 0 };
+		unsigned char *px = line;
 
-		for (x = 0; x < w; x++) {
+		for (x = 0; x < w; x++, px += 3) {
 			if (g_policy.pixfmt == DIATOM_PIX_RGB565) {
 				unsigned v = ((const unsigned short *)src)[x];
 				px[2] = (unsigned char)(((v >> 11) & 0x1f) * 255 / 31);
@@ -262,10 +264,10 @@ static bool preview_to(FILE *f)
 				px[1] = (unsigned char)(v >> 8);
 				px[0] = (unsigned char)v;
 			}
-			fwrite(px, 1, 3, f);
 		}
-		if (pad) { unsigned char z[3] = {0,0,0}; fwrite(z, 1, pad, f); }
+		fwrite(line, 1, row + pad, f);
 	}
+	free(line);
 	return fclose(f) == 0;
 }
 
@@ -277,8 +279,7 @@ static bool write_preview(const char *path)
 	if (!g_frame || g_frame_w <= 0 || g_frame_h <= 0) return false;
 	f = fopen(path, "wb");
 	if (!f) return false;
-	preview_to(f);
-	return true;
+	return preview_to(f);
 }
 
 static diatom_port_caps g_caps;
