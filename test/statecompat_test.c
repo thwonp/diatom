@@ -5,12 +5,16 @@
  * refused load, the toast line, and the `.loading` marker's whole life - set
  * during the attempt, gone after it, and acted on at the next start when the
  * attempt never returned (a forked child dies inside unserialize). */
+#include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -32,6 +36,13 @@ void diatom_proto_send(const char *fmt, ...)
 {
 	va_list ap; va_start(ap, fmt); vsnprintf(g_proto, sizeof g_proto, fmt, ap); va_end(ap);
 }
+
+/* A state its header rules out: not a word, but on Android it is kept, and that is said. */
+#if defined(PLATFORM_ANDROID)
+#define RULED_OUT_SAID !strncmp(g_proto, "NOTICE\tcode=state_kept\t", 23)
+#else
+#define RULED_OUT_SAID !g_proto[0]
+#endif
 
 /* ---- the fake core -------------------------------------------------------- */
 #define SZ 1000
@@ -210,10 +221,111 @@ static void test_kept(void)
 	fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 	put_byte(g_state, 1); session(0, 0x20, false);
 	CHECK(!exists(g_kept), "a damaged state is not kept");
+#if !defined(PLATFORM_ANDROID)
 	fresh(); put_state("OtherCore", "1", SZ, 0x20); session(0, 0x20, false);
 	CHECK(!exists(g_kept), "another core's state is not kept");
+#endif
 	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 }
+
+#if defined(PLATFORM_ANDROID)
+/* ---- the lock the launcher asks, and a crash while a file is written (pdroid-e3k.61) ---- */
+static _Atomic bool g_slow;          /* a write does not end while this is set */
+static _Atomic int  g_syncs, g_syncs_noted;
+
+/* What the launcher reads: ' ' free, '-' held, 'w' held and a file is being written; *pid whose. */
+static char lock_note(int *pid)
+{
+	char p[300], b[16] = "";
+	int  fd;
+
+	snprintf(p, sizeof p, "%s/saving", getenv("TMPDIR"));
+	if ((fd = open(p, O_RDWR)) < 0) return ' ';
+	if (flock(fd, LOCK_EX | LOCK_NB) == 0) { close(fd); return ' '; }
+	if (pread(fd, b, sizeof b - 1, 0) < 11) b[10] = '?';
+	close(fd);
+	if (pid) *pid = atoi(b);
+	return b[10];
+}
+int fsync(int fd)
+{
+	while (g_slow) usleep(1000);
+	g_syncs++;
+	g_syncs_noted += lock_note(NULL) == 'w';
+	return (int)syscall(SYS_fsync, fd);
+}
+static void *unslow(void *ms) { usleep((useconds_t)(intptr_t)ms * 1000); g_slow = false; return NULL; }
+static void *saves(void *path) { diatom_state_save(&g_core, path); return NULL; }
+
+static void test_saving(void)
+{
+	int pid = 0, i, st;
+	pthread_t t;
+	pid_t c;
+
+	fresh();
+	diatom_state_save(&g_core, g_state);
+	for (i = 0; i < 20; i++) {       /* from the return on, whether the thread has run or not */
+		g_slow = true;
+		diatom_state_save_lazy(&g_core, g_state);
+		CHECK(lock_note(&pid) == 'w' && pid == (int)getpid(), "saving: the lazy save returns, and it is held, noted and ours");
+		g_slow = false;
+		diatom_state_wait();
+	}
+	CHECK(g_syncs > 20 && g_syncs_noted == g_syncs, "saving: noted in %d of %d writes", g_syncs_noted, g_syncs);
+	CHECK(lock_note(NULL) == ' ', "saving: free afterwards");
+	diatom_saving_hold();
+	CHECK(lock_note(NULL) == '-', "saving: held over the EXIT, nothing being written");
+	diatom_saving_release();
+	CHECK(lock_note(NULL) == ' ', "saving: and let go");
+
+	/* the process dies as :game does, after the wait: the write that was on its way is on the card, */
+	fresh(); memset(g_mem, 0x31, SZ); diatom_state_save(&g_core, g_state);
+	if ((c = fork()) == 0) {
+		memset(g_mem, 0x32, SZ);
+		g_slow = true;
+		diatom_state_save_lazy(&g_core, g_state);
+		pthread_create(&t, NULL, unslow, (void *)(intptr_t)300);
+		diatom_save_crash_wait();
+		kill(getpid(), SIGKILL);
+	}
+	waitpid(c, &st, 0);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x32), "crash: the state being written is whole");
+	/* and one that only begins then never touches the good one */
+	if ((c = fork()) == 0) {
+		memset(g_mem, 0x33, SZ);
+		diatom_save_crash_wait();
+		pthread_create(&t, NULL, saves, g_state);
+		usleep(200 * 1000);
+		kill(getpid(), SIGKILL);
+	}
+	waitpid(c, &st, 0);
+	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x32), "crash: no new write over the good one");
+}
+
+/* ---- another core's state is kept, and comes back with its core (pdroid-e3k.32) ---- */
+static void test_foreign(void)
+{
+	int lazy;
+
+	for (lazy = 0; lazy < 2; lazy++) {
+		fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+		put_state("OtherCore", "1", SZ, 0x20); put_byte(g_bmp, 0x20);
+		CHECK(!session(-1, 0x21, lazy) && !strncmp(g_proto, "NOTICE\tcode=state_kept\t", 23), "foreign: not loaded, and said");
+		CHECK(exists(g_kept) && get_byte(g_kbmp) == 0x20, "foreign: the exit save kept it, with its picture");
+		CHECK(session(-1, 0, lazy) && mem_is(0x21) && exists(g_kept), "foreign: this core's own state from then on");
+		{ const char *was = g_name; g_name = "OtherCore"; const char *v = g_ver; g_ver = "1";
+		  CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x20), "foreign: its own core again: it is back");
+		  g_name = was; g_ver = v; }
+		CHECK(exists(g_kept), "foreign: and the other one is the kept one now");
+	}
+	fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+	put_state("OtherCore", "1", SZ, 0x20);
+	if (truncate(g_state, 400)) {}
+	CHECK(!session(-1, 0x21, false) && !exists(g_kept), "foreign: a damaged one is not kept");
+	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
+}
+#endif
 
 /* ---- a whole state of another version and another size is kept too -----------
  * "Saturn 1" writes SZ bytes, "Saturn 2" SZ + 40; neither takes the other's. */
@@ -390,6 +502,9 @@ int main(void)
 {
 	snprintf(g_dir, sizeof g_dir, "/tmp/diatom-statecompat-%d", (int)getpid());
 	mkdir(g_dir, 0755);
+#if defined(PLATFORM_ANDROID)
+	{ static char t[300]; snprintf(t, sizeof t, "%s-run", g_dir); mkdir(t, 0755); setenv("TMPDIR", t, 1); }   /* where the lock is */
+#endif
 	snprintf(g_state, sizeof g_state, "%s/g.auto.state", g_dir);
 	snprintf(g_unload, sizeof g_unload, "%s.unloadable", g_state);
 	g_core.get_system_info = c_info; g_core.reset = c_reset;
@@ -403,14 +518,14 @@ int main(void)
 	/* 2. what is still refused, and the core never sees it, no notice (as today). */
 	fresh(); put_state("OtherCore", "0.3", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state), "another core's name: refused");
-	CHECK(g_unserializes == 0 && mem_is(0x11) && !g_proto[0], "refused: core untouched, no notice");
+	CHECK(g_unserializes == 0 && mem_is(0x11) && RULED_OUT_SAID, "refused: core untouched, no notice");
 	fresh(); g_name = "arqGBA"; g_ver = "2.4"; put_state("armGBA", "1.6", SZ, 0x22); g_name = "PokeDaisy";
 	g_name = "armGBA"; g_ver = "1.6"; put_state("arqGBA", "2.4", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "alias is one way: arqGBA state in armGBA refused");
 	fresh(); g_name = "PPSSPP"; g_ver = "1.20"; put_state("PPSSPP", "1.19", SZ, 0x22);
-	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0], "opted-out core (PPSSPP): refused as today");
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && RULED_OUT_SAID, "opted-out core (PPSSPP): refused as today");
 	fresh(); put_state("PokeDaisy", "0.4-one-screen", SZ, 0x22);
-	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0] && !exists(g_marker_path),
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && RULED_OUT_SAID && !exists(g_marker_path),
 	      "PokeDaisy DS 2.0.1 state (0.4-one-screen): denied, refused as today");
 	/* PokeDaisy DS 2.0.1 -> 1.7.0-beta-desktop: converted by checking (pdds201_ok), no byte changed. */
 	fresh(); g_name = "PokeDaisy DS"; g_ver = "1.7.0-beta-desktop"; put_state("PokeDaisy DS", "0.4-one-screen", SZ, 0x22);
@@ -463,7 +578,7 @@ int main(void)
 		/* a different target version stays denied */
 		fresh(); g_name = "PokeDaisy DS"; g_ver = "1.8.0"; g_size = 7000; g_want = P;
 		f = fopen(g_state, "wb"); fwrite(&h, sizeof h, 1, f); fwrite(st, 1, P, f); fclose(f);
-		CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && !g_proto[0],
+		CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && RULED_OUT_SAID,
 		      "2.0.1 DS state in another DS version: still denied");
 		free(st); free(orig);
 	}
@@ -641,6 +756,10 @@ int main(void)
 	test_kept();
 	test_kept_size();
 	test_newer();
+#if defined(PLATFORM_ANDROID)
+	test_foreign();
+	test_saving();
+#endif
 
 	/* 9. rollback refused too: the game is reset rather than left broken. */
 	fresh(); put_state("PokeDaisy", "0.3", SZ, 0x99); g_accept = false; g_size = SZ;
@@ -649,7 +768,7 @@ int main(void)
 	CHECK(!exists(g_marker_path), "marker still cleared");
 	g_core.unserialize = c_unser;
 
-	{ char cmd[400]; snprintf(cmd, sizeof cmd, "rm -rf %s", g_dir); if (system(cmd)) {} }
+	{ char cmd[600]; snprintf(cmd, sizeof cmd, "rm -rf %s %s-run", g_dir, g_dir); if (system(cmd)) {} }
 	if (failures) { printf("statecompat: %d FAILED\n", failures); return 1; }
 	printf("statecompat: ok\n");
 	return 0;

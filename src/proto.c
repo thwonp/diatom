@@ -162,6 +162,16 @@ void diatom_proto_emit_fatal(const char *line)
 	}
 }
 
+#if defined(PLATFORM_ANDROID)
+/* shutdown() is on the safe list. The launcher sees the end at once, and a
+ * connect is refused, while this process still waits for a save. */
+void diatom_proto_shut(void)
+{
+	if (g_conn   >= 0) shutdown(g_conn, SHUT_RDWR);
+	if (g_listen >= 0) shutdown(g_listen, SHUT_RDWR);
+}
+#endif
+
 /* Fill `out` from one complete line. Unknown keys are skipped silently. */
 static void parse_line(char *line, diatom_msg *out)
 {

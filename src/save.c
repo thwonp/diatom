@@ -121,7 +121,32 @@ static char g_refused[REFUSED_MAX][1088];
 
 #if defined(PLATFORM_ANDROID)
 /* SAVING, to the end of its block: a save is on its way out, and the launcher
- * waits for this lock before it ends the process. Shared, so holds overlap. */
+ * waits for this lock before it ends the process. Shared, so holds overlap.
+ * In the file: this process, and "w" while a file is being written. That the
+ * launcher never cuts off; a core that does not hand over its state, it does. */
+static pthread_mutex_t g_note_mx = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int     g_writes;
+static _Atomic bool    g_crashed;
+
+/* fd: any hold. */
+static void saving_note(int fd, int add)
+{
+	char b[16];
+	int  n;
+
+	pthread_mutex_lock(&g_note_mx);
+	g_writes += add;
+	if (add > 0 && g_crashed) {   /* nothing new goes over a good save by then */
+		g_writes -= add;
+		pthread_mutex_unlock(&g_note_mx);
+		for (;;) pause();
+	}
+	n = snprintf(b, sizeof b, "%-10d%c\n", (int)getpid(), g_writes ? 'w' : '-');
+	if (fd >= 0 && pwrite(fd, b, (size_t)n, 0) != n)
+		logf_(DIATOM_LOG_WARN, "save: the launcher's note: %s", strerror(errno));
+	pthread_mutex_unlock(&g_note_mx);
+}
+
 static int saving_on(void)
 {
 	char p[1024];
@@ -129,11 +154,31 @@ static int saving_on(void)
 
 	snprintf(p, sizeof p, "%s/saving", getenv("TMPDIR") ? getenv("TMPDIR") : ".");
 	fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-	if (fd >= 0) flock(fd, LOCK_SH);
+	if (fd >= 0) {
+		flock(fd, LOCK_SH);
+		saving_note(fd, 0);
+	}
 	return fd;
 }
-static void saving_off(int *fd) { if (*fd >= 0) close(*fd); }
+static void saving_off(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; }
 #define SAVING __attribute__((cleanup(saving_off))) int saving = saving_on()
+
+/* Held past the EXIT too, until main.c knows whether this process stays. */
+static int g_saving = -1;
+
+void diatom_saving_hold(void) { if (g_saving < 0) g_saving = saving_on(); }
+void diatom_saving_release(void) { saving_off(&g_saving); }
+
+/* A crash, on its way out: the files other threads are writing first, and no
+ * new ones. Only async-signal-safe calls. */
+void diatom_save_crash_wait(void)
+{
+	const struct timespec t = { 0, 10 * 1000 * 1000 };
+	int i;
+
+	g_crashed = true;
+	for (i = 0; g_writes > 0 && i < 6000; i++) nanosleep(&t, NULL);
+}
 #else
 #define SAVING (void)0
 #endif
@@ -148,9 +193,8 @@ static void saving_off(int *fd) { if (*fd >= 0) close(*fd); }
  * a reset mid-writeback can leave exFAT's bitmap and directory disagreeing,
  * the suspected cause of cross-linked files (TortOS-pq0). About 25 ms on the
  * card, on the writer thread for SRAM, so never in a frame. */
-static bool write_atomic(const char *path, const void *data, size_t n)
+static bool write_file(const char *path, const void *data, size_t n)
 {
-	SAVING;
 	char tmp[1088];
 	int  fd;
 
@@ -174,6 +218,21 @@ static bool write_atomic(const char *path, const void *data, size_t n)
 		return false;
 	}
 	return true;
+}
+
+static bool write_atomic(const char *path, const void *data, size_t n)
+{
+#if defined(PLATFORM_ANDROID)
+	SAVING;
+	bool ok;
+
+	saving_note(saving, 1);
+	ok = write_file(path, data, n);
+	saving_note(saving, -1);
+	return ok;
+#else
+	return write_file(path, data, n);
+#endif
 }
 
 /* Once: a kept one already there is the older original, and stays. */
@@ -588,7 +647,8 @@ static void marker_clear(const char *path)
  * that takes it finds it again. With a kept one already there, the state in
  * the slot (the newer) replaces it, unless the kept one is of a size this core
  * takes and the slot's is not. Not kept: a damaged file, and one its header
- * rules out (another core's, STATE_DENY, CORE_NEVER). */
+ * rules out (another core's, STATE_DENY, CORE_NEVER). On Android those are kept
+ * as well: a core that is swapped there does not cost the player his state. */
 static int refused_find(const char *path)
 {
 	int i;
@@ -813,19 +873,25 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
  * calls diatom_state_wait first, so a launch straight after a quit loads the
  * state that quit wrote, never the one before it. */
 static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; } g_lz;
+#if defined(PLATFORM_ANDROID)
+static int       g_lz_saving;     /* its hold, from before the thread runs to the end of the write */
+#endif
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
 static void *lazy_write(void *arg)
 {
-	SAVING;
 	(void)arg;
-	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total)) {
+	if (write_file(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
 	} else if (g_lz.aside)
 		kept_undo(g_lz.path);
+#if defined(PLATFORM_ANDROID)
+	saving_note(g_lz_saving, -1);
+	saving_off(&g_lz_saving);
+#endif
 	free(g_lz.buf);
 	g_lz.buf = NULL;
 	return NULL;
@@ -849,6 +915,11 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	g_lz.buf = buf; g_lz.total = total; g_lz.payload = payload;
+#if defined(PLATFORM_ANDROID)
+	g_lz_saving = saving;
+	saving = -1;
+	saving_note(g_lz_saving, 1);
+#endif
 	g_lz.aside = kept_aside(path);   /* here, not on the thread: the launcher writes the new picture next */
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) {
 		g_lz_live = true;
@@ -1191,7 +1262,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	uint8_t *buf, *z = NULL;
 	FILE    *f;
 	long     zn = 0;
-	bool     ok, compat = false, window = false;
+	bool     ok, compat = false, window = false, foreign = false;
 	char     marker[1100];
 
 	f = fopen(path, "rb");
@@ -1226,8 +1297,12 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		} else {
 			logf_(DIATOM_LOG_WARN, "state: %s was written by %s %s, this is %s %s",
 			      path, h.core_name, h.core_version, nn, nv);
+#if defined(PLATFORM_ANDROID)
+			foreign = true;   /* read below, for a whole one is kept */
+#else
 			fclose(f);
 			return LOAD_NO;
+#endif
 		}
 	}
 	if (compat) {
@@ -1274,6 +1349,11 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
 		free(buf);
 		return LOAD_NO;
+	}
+
+	if (foreign) {
+		free(buf);
+		return h.payload && (h.version == STATE_VERSION || zn == (long)h.payload) ? LOAD_UNFIT : LOAD_NO;
 	}
 
 	/* After the read, so only a whole state counts as one worth keeping. */
