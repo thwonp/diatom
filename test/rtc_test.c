@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -11,7 +12,8 @@
 #include "rtcfile.h"
 
 /* What save.c wants from the rest of Diatom. */
-void diatom_port_log(diatom_log_level l, const char *m) { (void)l; (void)m; }
+static int g_errors;
+void diatom_port_log(diatom_log_level l, const char *m) { (void)m; g_errors += l == DIATOM_LOG_ERROR; }
 void diatom_disk_close(diatom_core *c) { (void)c; }
 void diatom_cheevos_runtime_reset(void) {}
 void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
@@ -112,6 +114,36 @@ static size_t slurp(const char *path, uint8_t *b, size_t n)
 	n = fread(b, 1, n, f);
 	fclose(f);
 	return n;
+}
+
+/* A card that takes no writes: one try, not one in every frame; asked to write now, it tries again. */
+static void refused(size_t size)
+{
+	const char *tmp = getenv("TMPDIR");
+	char        dir[256], rtc[300], block[320];
+	diatom_core c = {.get_memory_data = c_data, .get_memory_size = c_size};
+
+	snprintf(dir, sizeof dir, "%s/diatom-rtc.XXXXXX", tmp ? tmp : "/tmp");
+	assert(mkdtemp(dir));
+	snprintf(rtc, sizeof rtc, "%s/g.rtc", dir);
+	snprintf(block, sizeof block, "%s.tmp", rtc);
+	put(rtc, 1000);
+	g_clock_n = size;
+	assert(diatom_save_init(&c, dir, "g.gbc"));
+	assert(!mkdir(block, 0700));      /* in the temporary file's place: root is refused as well */
+	if (size == RTC_ARQ) arq_frame(time(NULL), 5, 0);
+	else rtc_put_le(g_clock, 8, 2000);
+	g_errors = 0;
+	for (int i = 0; i < 600; i++) diatom_save_tick();
+	assert(g_errors == 1);
+	diatom_save_now();
+	assert(g_errors == 2 && get(rtc) == 1000);
+	assert(!rmdir(block));
+	diatom_save_now();
+	assert(slurp(rtc, (uint8_t *)block, 100) == (size == RTC_ARQ ? RTC_CARD : 8) && (size == RTC_ARQ || get(rtc) == 2000));
+	diatom_save_shutdown();
+	unlink(rtc);
+	rmdir(dir);
 }
 
 /* save.c over arqGBA's clock: 48 bytes reach the card, and only when the clock itself moved. */
@@ -358,6 +390,8 @@ int main(void)
 
 	card();
 	arq();
+	refused(8);
+	refused(RTC_ARQ);
 
 	puts("rtc: ok");
 	return 0;

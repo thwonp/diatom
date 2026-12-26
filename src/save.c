@@ -94,6 +94,7 @@ static bool        g_rtc_dirty;     /* no file yet: the first flush creates it *
 static bool        g_rtc_read;      /* the core has yet to take its clock from the file (arqGBA) */
 static int64_t     g_rtc_seen;      /* arqGBA's saved time at the last tick */
 static int64_t     g_rtc_back;      /* how far that went back since the shadow: rtc_moved() */
+static uint64_t    g_rtc_retry;     /* a write failed: none from the frame loop before this */
 static struct rtc_standin g_standin;
 static uint64_t    g_last_write;
 
@@ -355,6 +356,7 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	if (!g_rtc || (g_rtc_size > sizeof g_rtc_shadow && g_rtc_size != RTC_ARQ)) g_rtc_size = 0;
 	g_rtc_read = false;
 	g_rtc_seen = g_rtc_back = 0;
+	g_rtc_retry = 0;
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
 		g_rtc_dirty = true;
@@ -485,7 +487,9 @@ static void rtc_flush(void)
 	if (!g_rtc_size) return;
 	if (g_rtc_size == RTC_ARQ) {
 		if (!rtc_from_arq(g_rtc, card) || (!g_rtc_dirty && !rtc_moved(card, g_rtc_shadow, g_rtc_back))) return;
+		g_rtc_retry = now_us() + WRITE_INTERVAL_US;
 		if (write_atomic(g_rtc_path, card, sizeof card)) {
+			g_rtc_retry = 0;
 			memcpy(g_rtc_shadow, card, sizeof card);
 			g_rtc_back = 0;
 			g_rtc_dirty = false;
@@ -495,8 +499,10 @@ static void rtc_flush(void)
 	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return; /* never the stand-in */
 	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return;
 	SAVING;   /* from here: keeping the old clock leaves no .rtc until the new one is written */
+	g_rtc_retry = now_us() + WRITE_INTERVAL_US;
 	if (!rtc_keep_ahead()) return;
 	if (write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
+		g_rtc_retry = 0;
 		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
 		g_rtc_dirty = false;
 	}
@@ -522,7 +528,8 @@ static void rtc_note_back(void)
 void diatom_save_tick(void)
 {
 	rtc_note_back();
-	if (g_rtc_size && !g_rtc_dirty && (g_rtc_size == RTC_ARQ || memcmp(g_rtc, g_rtc_shadow, g_rtc_size))) rtc_flush();
+	if (g_rtc_size && !g_rtc_dirty && now_us() >= g_rtc_retry &&
+	    (g_rtc_size == RTC_ARQ || memcmp(g_rtc, g_rtc_shadow, g_rtc_size))) rtc_flush();
 	if (!g_sram_size || !g_running) return;
 	/* memcmp of at most 128 KB, tens of microseconds. Cheap enough to do every
 	 * frame, and most frames find nothing: only games that actually save touch
