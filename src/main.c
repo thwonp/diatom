@@ -2905,6 +2905,8 @@ static int run_session_inner(const diatom_session *sn)
 
 #if defined(PLATFORM_ANDROID)
 		if (diatom_android_take_background() && diatom_proto_active()) g_backgrounded = g_pause_requested = true;
+		/* Told to STOP in the frame before: the launcher waits for the EXIT, not for a tap read late. */
+		if (stop) menu_now = switcher_now = g_backgrounded = g_pause_requested = false;
 #endif
 		if (menu_now || switcher_now || take_pause_request()) {
 #if defined(PLATFORM_ANDROID)

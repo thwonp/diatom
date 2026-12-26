@@ -949,7 +949,7 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	saving_note(saving, 1);   /* from here on, as in the lazy one: never cut off with the slot empty */
 #endif
 	aside = kept_aside(path);
-	ok = write_atomic(path, buf, total);
+	ok = write_file(path, buf, total);
 	free(buf);
 	if (!ok && aside) kept_undo(path);
 #if defined(PLATFORM_ANDROID)
