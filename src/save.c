@@ -141,8 +141,14 @@ static int saving_on(void)
 	if (fd >= 0) flock(fd, LOCK_SH);
 	return fd;
 }
-static void saving_off(int *fd) { if (*fd >= 0) close(*fd); }
+static void saving_off(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; }
 #define SAVING __attribute__((cleanup(saving_off))) int saving = saving_on()
+
+/* Held past the EXIT too, until main.c knows whether this process stays. */
+static int g_saving = -1;
+
+void diatom_saving_hold(void) { if (g_saving < 0) g_saving = saving_on(); }
+void diatom_saving_release(void) { saving_off(&g_saving); }
 
 /* write, fsync, rename, sync (replace.h has the last two). The rename is what makes it atomic: a power cut
  * can lose the new save but can never corrupt the old one. fsync measured free
@@ -874,13 +880,12 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 /* One deferred write at a time. Anything that reads or replaces a state file
  * calls diatom_state_wait first, so a launch straight after a quit loads the
  * state that quit wrote, never the one before it. */
-static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; } g_lz;
+static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; int saving; } g_lz;
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
 static void *lazy_write(void *arg)
 {
-	SAVING;
 	(void)arg;
 	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
@@ -891,6 +896,7 @@ static void *lazy_write(void *arg)
 	free(g_lz.buf);
 	g_lz.buf = NULL;
 	state_mem_back();
+	saving_off(&g_lz.saving);
 	return NULL;
 }
 
@@ -913,6 +919,8 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	g_lz.buf = buf; g_lz.total = total; g_lz.payload = payload;
 	g_lz.aside = kept_aside(path);   /* here, not on the thread: the launcher writes the new picture next */
+	g_lz.saving = saving;            /* the thread's from here: no gap before it runs */
+	saving = -1;
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) {
 		g_lz_live = true;
 		return true;

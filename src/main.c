@@ -3213,6 +3213,7 @@ static int run_session_inner(const diatom_session *sn)
 		       g_terminate ? ", terminated by signal on the way" : "");
 		g_stop_us = 0;
 	}
+	diatom_saving_hold();
 	diatom_proto_send("EXIT\treason=user");
 	return 0;
 }
@@ -3543,6 +3544,9 @@ int main(int argc, char **argv)
 				}
 			}
 #endif
+			/* Leaving: the launcher waits until the socket is gone, or it
+			 * would send the next game into it. */
+			if (!g_recycle && !g_terminate) diatom_saving_release();
 		}
 		/* A resident that leaves says why: between games the launcher only
 		 * sees the socket close (plorpos-44vk). */
@@ -3550,6 +3554,7 @@ int main(int argc, char **argv)
 		else if (g_quit_requested) printf("diatom: resident leaving on QUIT\n");
 		fflush(stdout);
 		diatom_proto_close();
+		diatom_saving_release();
 	} else {
 		/* Named, not positional. A positional list mis-assigns silently the
 		 * moment a field is added in the middle, and this one has grown
