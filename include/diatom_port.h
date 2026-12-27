@@ -456,6 +456,10 @@ bool diatom_audio_quiet_get(void);
  * bar never shows above it. positions - 1 when there is no ceiling. The
  * host's; a port with volume keys asks it at each step. */
 int  diatom_volume_top(int positions);
+/* The same for a cable that goes into the headphone jack (SETLEVEL maxjack=,
+ * TortOS plorpos-lxzb.56): the port that sees it go in applies it with that
+ * very write, before the launcher has looked. */
+int  diatom_volume_top_jack(int positions);
 /* Whether a hold of volume key `key` (0 Vol+, 1 Vol-) is a skip now: quiet,
  * and the launcher has not given that hold back to the volume (SETSKIP). */
 bool diatom_skip_hold_get(int key);

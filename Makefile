@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate check-jacktop
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -501,6 +501,19 @@ $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700: $(BUILD)/outgate-test-%:
 	cc -std=gnu11 -Wall -Wextra -O1 -g -DTEST_$(if $(filter brick,$*),BRICK,H700) -I$(BUILD)/outgate-$* \
 	   -DOUTGATE_FILE='"$(BUILD)/outgate-$*/ok"' -o $@ test/outgate_test.c
 .PHONY: check-outgate
+
+# A cable into the headphone jack during a game: its limit at once (TortOS plorpos-lxzb.56).
+check-jacktop: $(BUILD)/jacktop-test-brick $(BUILD)/jacktop-test-h700
+	@./$(BUILD)/jacktop-test-brick
+	@./$(BUILD)/jacktop-test-h700
+
+$(BUILD)/jacktop-test-brick $(BUILD)/jacktop-test-h700: $(BUILD)/jacktop-test-%: test/jacktop_test.c port/%.c src/main.c
+	@mkdir -p $(BUILD)/jacktop-$*
+	sed -n '/^static int g_vol_max /,/^int diatom_volume_top_jack/p' src/main.c > $(BUILD)/jacktop-$*/jacktop.inc
+	sed -n '/^\#define [A-Z_]*\(GAIN\|HP\|SPK\|SPEAKER\)_[A-Z_]* /p; /^static int gain_\(top\|bot\)(void)/p; /^static int level_to_raw(/,/^}/p; /^static int g_jack_was/,/^static void osd_show/p' port/$*.c \
+	      | sed '/^\#define GAIN_LEVELS/d; /^static void osd_show/d' >> $(BUILD)/jacktop-$*/jacktop.inc
+	cc -std=gnu11 -Wall -Wextra -O1 -g $(if $(filter brick,$*),-DTEST_BRICK) -I$(BUILD)/jacktop-$* -o $@ test/jacktop_test.c
+.PHONY: check-jacktop
 
 # A .rtc in another Game Boy core's layout is converted (TortOS plorpos-dntd), and one dated after the
 # console's clock is stood in for (plorpos-lxzb.35). Host compiler.

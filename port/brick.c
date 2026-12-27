@@ -483,13 +483,25 @@ static void gain_jack_poll(void)
 	gain_apply();
 }
 
+/* A cable that just went in: no louder than its limit, from this write on
+ * (TortOS plorpos-lxzb.56). Later the launcher's max= is the one that counts. */
+static void gain_jack_top(void)
+{
+	int in = jack_present(), top = diatom_volume_top_jack(GAIN_LEVELS + 1);
+
+	if (in && g_jack_was != 1 && g_level > top) g_level = top;
+	g_jack_was = in;
+}
+
 static void gain_apply(void)
 {
-	bool cut = g_level <= 0 || g_muted;
-	long v = cut ? GAIN_RAW_MAX : level_to_raw(g_level);
-	long quiet = cut ? HP_CTL_QUIET : 0;
+	bool cut;
+	long v, quiet;
 
-	g_jack_was = jack_present();
+	gain_jack_top();
+	cut = g_level <= 0 || g_muted;
+	v = cut ? GAIN_RAW_MAX : level_to_raw(g_level);
+	quiet = cut ? HP_CTL_QUIET : 0;
 	if (gain_io(&v, 1) < 0) return;
 	ctl_io(HP_CTL, &quiet, 1);
 
