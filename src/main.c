@@ -1665,15 +1665,23 @@ static void quiet_set(const diatom_msg *m)
 /* The launcher's volume ceiling, on its own ladder: SETLEVEL max= (TortOS
  * plorpos-bn9.20, its Volume Limiter). Every volume SETLEVEL restates it, and
  * one without max= clears it, so an old launcher never leaves one behind. */
-static int g_vol_max = -1, g_vol_max_count;
+static int g_vol_max = -1, g_vol_max_jack = -1, g_vol_max_count;
 
-int diatom_volume_top(int positions)
+static int volume_top(int max, int positions)
 {
 	if (positions < 2) return 0;
-	if (g_vol_max < 0 || g_vol_max_count < 2) return positions - 1;
+	if (max < 0 || g_vol_max_count < 2) return positions - 1;
 	/* The ports' rescale, so a SETLEVEL at the ceiling lands on this rung. */
-	return (g_vol_max * (positions - 1) + (g_vol_max_count - 1) / 2) /
+	return (max * (positions - 1) + (g_vol_max_count - 1) / 2) /
 	       (g_vol_max_count - 1);
+}
+
+int diatom_volume_top(int positions) { return volume_top(g_vol_max, positions); }
+int diatom_volume_top_jack(int positions) { return volume_top(g_vol_max_jack, positions); }
+
+static int level_max(int max, int count)
+{
+	return max < 0 ? -1 : max > count - 1 ? count - 1 : max;
 }
 
 static void level_set(const diatom_msg *m)
@@ -1685,7 +1693,8 @@ static void level_set(const diatom_msg *m)
 
 	/* Before the level, which it may lower: never set above the ceiling. */
 	if (k == DIATOM_LEVEL_VOLUME && m->count > 0) {
-		g_vol_max = m->lmax < 0 ? -1 : m->lmax > m->count - 1 ? m->count - 1 : m->lmax;
+		g_vol_max = level_max(m->lmax, m->count);
+		g_vol_max_jack = level_max(m->lmaxjack, m->count);
 		g_vol_max_count = m->count;
 		if (g_vol_max >= 0 && index > g_vol_max) index = g_vol_max;
 	}

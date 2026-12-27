@@ -306,6 +306,7 @@ typedef struct {
 	 * launcher allows, on the same ladder - its Volume Limiter. -1 when
 	 * absent, which is no ceiling. */
 	int  lmax;
+	int  lmaxjack;         /* the same for a cable in the headphone jack (TortOS plorpos-lxzb.56) */
 	/* SETMUTE, ADR-0031, and SETQUIET, ADR-0032. Both booleans. The mute
 	 * is a cut measured inaudible at both ends, so nothing ramps it; quiet is
 	 * a step in the samples, so audio.c fades it. */

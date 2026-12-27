@@ -34,6 +34,7 @@
 
 #include "diatom_port.h"
 #include "gkd_gl.h"
+#include "outgate.h"
 #include "port_clock.h"
 #include "port_ff.h"     /* the vibration motor (TortOS plorpos-5tm.4) */
 #include "port_signals.h"
@@ -454,14 +455,25 @@ static void gain_jack_poll(void)
 	gain_apply();
 }
 
+/* A cable that just went in: no louder than its limit, from this write on
+ * (TortOS plorpos-lxzb.56). Later the launcher's max= is the one that counts. */
+static void gain_jack_top(void)
+{
+	int in = jack_present(), top = diatom_volume_top_jack(GAIN_LEVELS + 1);
+
+	if (in && g_jack_was != 1 && g_level > top) g_level = top;
+	g_jack_was = in;
+}
+
 static void gain_apply(void)
 {
 	/* Zero and the mute both cut by the register's own mute (raw 0). The
 	 * line-out and speaker switches are BaseOS's asound.conf's, locked on
 	 * while a stream is open, and stay untouched. */
-	long v = (g_level <= 0 || g_muted) ? 0 : level_to_raw(g_level);
+	long v;
 
-	g_jack_was = jack_present();
+	gain_jack_top();
+	v = (g_level <= 0 || g_muted) ? 0 : level_to_raw(g_level);
 	gain_io(&v, 1);
 }
 
@@ -1436,6 +1448,8 @@ static SDL_AudioDeviceID audio_open_id(const char *name)
 	SDL_AudioSpec want, have;
 	SDL_AudioDeviceID id;
 
+	/* Not a DAC or headset without its level (outgate.h, plorpos-lxzb.48). */
+	if (!outgate_ok(name)) { SDL_SetError("its level is not set yet"); return 0; }
 	if (name && *name) setenv("AUDIODEV", name, 1);
 	else               unsetenv("AUDIODEV");
 
