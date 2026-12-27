@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate check-jacktop
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -536,6 +536,18 @@ $(BUILD)/mbc2-test: test/mbc2_test.c src/save.c src/core.c src/zip.c src/diatom.
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/mbc2_test.c src/save.c src/core.c src/zip.c $(LZ4_DIR)/lz4.c -lpthread -ldl -lm
 .PHONY: check-mbc2
+
+# port/gkd.c's volume worker, its own lines, on a made-up wpctl
+# (test/gkdvol_test.c; TortOS plorpos-lxzb.49).
+check-gkdvol: $(BUILD)/gkdvol-test
+	@$(BUILD)/gkdvol-test
+
+$(BUILD)/gkdvol-test: test/gkdvol_test.c port/gkd.c
+	@mkdir -p $(BUILD)/gkdvol
+	sed -n '/^static pthread_t  *g_vol_thread/,/^static int bright_nearest/p; /^static void gain_nudge(int dir)$$/,/^}/p' port/gkd.c \
+	      | sed '/^static int bright_nearest/d' > $(BUILD)/gkdvol/gkdvol.inc
+	cc -std=gnu11 -Wall -Wextra -D_GNU_SOURCE -O1 -g -pthread -I$(BUILD)/gkdvol -o $@ test/gkdvol_test.c
+.PHONY: check-gkdvol
 
 check-options: $(BUILD)/options-test
 	@./$(BUILD)/options-test
