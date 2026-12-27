@@ -102,5 +102,19 @@ int main(void)
 	pthread_mutex_lock(&pw); g_def = 30; pthread_mutex_unlock(&pw);
 	gain_nudge(+1); wait_ms(200);
 	ck(g_spk <= 17, "nothing gets louder when the DAC goes");
+
+	/* A game starts, the launcher's level still that of a DAC pulled just before. */
+	wait_ms(1100);
+	for (int lv = 6; lv <= 17; lv += 11) {
+		pthread_mutex_lock(&pw); g_spk = 6; pthread_mutex_unlock(&pw);
+		pthread_mutex_lock(&g_vol_mu); g_vol_gen++; g_vol_got = g_vol_moved = -1; pthread_mutex_unlock(&g_vol_mu);
+		g_level = lv;
+		gain_apply();
+		wait_ms(200);
+		gain_ensure();
+		ck(g_spk == 6 && g_level == 6, lv > 6 ? "a game's first level does not raise the output it finds" : "the launcher's own level is taken at a game's start");
+	}
+	gain_nudge(+1); wait_ms(200);
+	ck(g_spk == 7, "and the keys work from there");
 	return fails != 0;
 }

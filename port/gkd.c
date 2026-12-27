@@ -1865,7 +1865,10 @@ static void *vol_worker(void *arg)
 			new_until = diatom_port_now_us() + VOL_NEW_US;
 			known_lv = -1;
 		} else if (gen != known_gen) {
-			known_lv = lv;       /* the launcher had it meanwhile */
+			/* The launcher had it meanwhile. Its level may be of an output
+			 * that has just gone: louder than this one is dropped too, or
+			 * headphones got a DAC's (TortOS plorpos-lxzb.63). */
+			known_lv = -1;
 		}
 		known_gen = gen;
 
