@@ -55,6 +55,7 @@
 
 #include "diatom_port.h"
 #include "gkd_gl.h"
+#include "outgate.h"
 #include "port_clock.h"
 #include "port_signals.h"
 
@@ -1464,13 +1465,18 @@ static void scan_release(void)
  * or not anything closes. Fixing that means not letting the write stall, which
  * is the sink question, not the teardown question.
  */
+/* What "the default device" opens: the codec by its own name, the firmware's
+ * shared path. Its "default" is a USB DAC when there is one, and a DAC is not
+ * played to before the launcher has set its level (outgate.h, plorpos-lxzb.48). */
+#define CODEC_PCM "Playback"
+
 static bool audio_open(const char *name)
 {
 	SDL_AudioSpec want, have;
 
 	if (g_audio) { SDL_CloseAudioDevice(g_audio); g_audio = 0; }
-	if (name && *name) setenv("AUDIODEV", name, 1);
-	else               unsetenv("AUDIODEV");
+	if (!outgate_ok(name)) { SDL_SetError("its level is not set yet"); return false; }
+	setenv("AUDIODEV", name && *name ? name : CODEC_PCM, 1);
 
 	SDL_memset(&want, 0, sizeof want);
 	want.freq     = AUDIO_RATE;

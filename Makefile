@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -487,6 +487,20 @@ $(BUILD)/statecompat-test: test/statecompat_test.c src/save.c src/diatom.h $(LZ4
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/statecompat_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-statecompat
+
+# No USB DAC or headset is opened before it has its level (TortOS plorpos-lxzb.48).
+check-outgate: $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700
+	@./$(BUILD)/outgate-test-brick
+	@./$(BUILD)/outgate-test-h700
+
+OUTGATE_brick = /^\#define CODEC_PCM/p; /^static bool audio_open(/,/^}/p; /^bool diatom_port_audio_set/,/^}/p; /^void diatom_port_audio_get/,/^}/p
+OUTGATE_h700  = /^static SDL_AudioDeviceID audio_open_id/,/^}/p
+$(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700: $(BUILD)/outgate-test-%: test/outgate_test.c port/%.c port/outgate.h
+	@mkdir -p $(BUILD)/outgate-$*
+	sed -n '$(OUTGATE_$*)' port/$*.c > $(BUILD)/outgate-$*/outgate_port.inc
+	cc -std=gnu11 -Wall -Wextra -O1 -g -DTEST_$(if $(filter brick,$*),BRICK,H700) -I$(BUILD)/outgate-$* \
+	   -DOUTGATE_FILE='"$(BUILD)/outgate-$*/ok"' -o $@ test/outgate_test.c
+.PHONY: check-outgate
 
 # A .rtc in another Game Boy core's layout is converted (TortOS plorpos-dntd), and one dated after the
 # console's clock is stood in for (plorpos-lxzb.35). Host compiler.

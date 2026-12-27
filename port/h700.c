@@ -34,6 +34,7 @@
 
 #include "diatom_port.h"
 #include "gkd_gl.h"
+#include "outgate.h"
 #include "port_clock.h"
 #include "port_ff.h"     /* the vibration motor (TortOS plorpos-5tm.4) */
 #include "port_signals.h"
@@ -1436,6 +1437,8 @@ static SDL_AudioDeviceID audio_open_id(const char *name)
 	SDL_AudioSpec want, have;
 	SDL_AudioDeviceID id;
 
+	/* Not a DAC or headset without its level (outgate.h, plorpos-lxzb.48). */
+	if (!outgate_ok(name)) { SDL_SetError("its level is not set yet"); return 0; }
 	if (name && *name) setenv("AUDIODEV", name, 1);
 	else               unsetenv("AUDIODEV");
 
