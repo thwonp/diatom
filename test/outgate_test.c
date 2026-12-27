@@ -41,8 +41,10 @@ static SDL_AudioDeviceID SDL_OpenAudioDevice(const char *n, int c, const SDL_Aud
 }
 static void diatom_port_log(int l, const char *m) { (void)l; (void)m; }
 
-#ifdef TEST_BRICK
 static SDL_AudioDeviceID g_audio;
+static int g_capped = -1;           /* the opens there were when the level was looked at */
+static void gain_output(const char *pcm) { if (!pcm || !strstr(pcm, "CARD=")) g_capped = g_opens; }
+#ifdef TEST_BRICK
 static char g_audio_dev[128];
 static void scan_park(void) {}
 void diatom_port_audio_get(char *out, size_t cap);
@@ -90,6 +92,9 @@ int main(int argc, char **argv)
 	permit("bt_00_11_22_33_44_55", argv[0]);
 	ck(!audio_open_id(DAC), "another output's level is not the DAC's");
 #endif
+	g_capped = -1;
+	audio_open(NULL);
+	ck(g_capped == g_opens - 1, "the 3.5mm limit is looked at before the codec opens");
 	unlink(OUTGATE_FILE);
 	return fails != 0;
 }

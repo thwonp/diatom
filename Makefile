@@ -494,7 +494,7 @@ check-outgate: $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700
 	@./$(BUILD)/outgate-test-h700
 
 OUTGATE_brick = /^\#define CODEC_PCM/p; /^static bool audio_open(/,/^}/p; /^bool diatom_port_audio_set/,/^}/p; /^void diatom_port_audio_get/,/^}/p
-OUTGATE_h700  = /^static SDL_AudioDeviceID audio_open_id/,/^}/p
+OUTGATE_h700  = /^static SDL_AudioDeviceID audio_open_id/,/^}/p; /^static bool audio_open(/,/^}/p
 $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700: $(BUILD)/outgate-test-%: test/outgate_test.c port/%.c port/outgate.h
 	@mkdir -p $(BUILD)/outgate-$*
 	sed -n '$(OUTGATE_$*)' port/$*.c > $(BUILD)/outgate-$*/outgate_port.inc
@@ -502,7 +502,8 @@ $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700: $(BUILD)/outgate-test-%:
 	   -DOUTGATE_FILE='"$(BUILD)/outgate-$*/ok"' -o $@ test/outgate_test.c
 .PHONY: check-outgate
 
-# A cable into the headphone jack during a game: its limit at once (TortOS plorpos-lxzb.56).
+# A cable into the headphone jack during a game: its limit at once, and when a DAC is pulled with one
+# in (TortOS plorpos-lxzb.56 .61).
 check-jacktop: $(BUILD)/jacktop-test-brick $(BUILD)/jacktop-test-h700
 	@./$(BUILD)/jacktop-test-brick
 	@./$(BUILD)/jacktop-test-h700

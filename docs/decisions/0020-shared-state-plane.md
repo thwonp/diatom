@@ -281,3 +281,5 @@ Amendment 2026-12-27 (TortOS plorpos-lxzb.56): `maxjack=` beside it is the
 ceiling a cable in the headphone jack will have. The Brick and H700 ports see
 the cable go in themselves, and apply it with that first write instead of up to
 0.1 s later, when the launcher has looked and sent a new `max=`. Absent: none.
+It is the cable's also while a USB DAC plays (plorpos-lxzb.61): not used then,
+but the moment the DAC is pulled and the port goes back to the codec.
