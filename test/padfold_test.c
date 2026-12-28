@@ -75,6 +75,24 @@ int main(void)
 	g_pad = DIATOM_BIT(DIATOM_BTN_LEFT);
 	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_LEFT) == 1, "the d-pad itself still is one");
 
+	/* The stick clicks. main.c's hotkey_chord puts a held modifier and a bound
+	 * trigger in the mask alike, so the mask is what stands for both here. */
+	g_pad = DIATOM_BIT(DIATOM_BTN_L3) | DIATOM_BIT(DIATOM_BTN_R3);
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_L3) == 1 && joy(RETRO_DEVICE_ID_JOYPAD_R3) == 1, "DualShock: the stick clicks are L3 and R3");
+	diatom_env_suppress(DIATOM_BIT(DIATOM_BTN_L3));
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_L3) == 0 && joy(RETRO_DEVICE_ID_JOYPAD_R3) == 1, "L3 as the held modifier is not the game's");
+	diatom_env_suppress(DIATOM_BIT(DIATOM_BTN_R3));
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_L3) == 1 && joy(RETRO_DEVICE_ID_JOYPAD_R3) == 0, "nor is R3 with a hotkey on it");
+	diatom_env_suppress(0);
+	g_pad = DIATOM_BIT(DIATOM_BTN_FN1) | DIATOM_BIT(DIATOM_BTN_FN2);
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_L3) == 0 && joy(RETRO_DEVICE_ID_JOYPAD_R3) == 0, "a Brick's front keys are not stick clicks");
+	core.controller_type = RETRO_DEVICE_JOYPAD;
+	g_pad = DIATOM_BIT(DIATOM_BTN_L3) | DIATOM_BIT(DIATOM_BTN_R3);
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_L3) == 0 && joy(RETRO_DEVICE_ID_JOYPAD_R3) == 0, "plain pad: no stick clicks");
+	CHECK(!diatom_input_set_map("l3:a") && !diatom_input_set_map("a:l3"), "and never in a button map");
+	core.controller_type = DIATOM_PAD_DUALSHOCK;
+	g_pad = DIATOM_BIT(DIATOM_BTN_LEFT);
+
 	/* D-pad as Stick, as main.c drives it: the d-pad hidden, its directions the stick's. */
 	dps_toggle();
 	dps_dirs(DPS_LEFT);

@@ -33,6 +33,10 @@
   bump: without the key a game plays as it always has.
 - With a DualShock in the port the left stick is not folded onto the d-pad
   (ADR-0039). For every other game the fold stays.
+- The stick clicks reach the game as L3 and R3, with a DualShock only. One that
+  is a held hotkey modifier or has a hotkey is hidden like any other button.
+  They stay out of the button map, which SETMAP and INPUTS describe. This
+  narrows ADR-0044's "never forwarded".
 - A state's header says which pad it was made with, in the last byte of the
   core's name, which is zero in every older state. After loading one made with
   the other pad, Diatom empties the port and plugs this game's pad in. The core
@@ -50,13 +54,10 @@
   or one of the three is bound without a modifier. The default modifier, MENU,
   is clear of it.
 - In digital mode the left stick does nothing. Such a game wants the plain pad.
-- L3 and R3 are still Diatom's own (ADR-0038, ADR-0044): a game never sees the
-  stick clicks.
 - A stick direction bound as a hotkey is hidden as a button only; the axis
   still reaches the core, as it already did for the N64 and PSP.
 - A device with one stick has a centered right one.
 
 ## Revisit if
 
-- A game that needs L3 or R3 is wanted.
 - Another system needs a device type of its own.

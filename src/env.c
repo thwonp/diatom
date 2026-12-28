@@ -62,12 +62,14 @@ _Static_assert(DIATOM_BTN_SDOWN == DIATOM_BTN_SUP + 1 && DIATOM_BTN_SLEFT == DIA
             && DIATOM_BTN_SRIGHT == DIATOM_BTN_SUP + 3 && DIATOM_BTN_UP == 0
             && DIATOM_BTN_DOWN == 1 && DIATOM_BTN_LEFT == 2 && DIATOM_BTN_RIGHT == 3,
                "the stick fold shifts four bits onto the d-pad's four");
+static bool dualshock(void) { return g_bound && g_bound->controller_type == DIATOM_PAD_DUALSHOCK; }
+
 static uint32_t core_input(void)
 {
 	uint32_t s = diatom_port_input_state() & ~g_suppress;
 
 	/* A DualShock's stick is read as a stick, so it is not the d-pad too (ADR-0050). */
-	if (g_bound && g_bound->controller_type == DIATOM_PAD_DUALSHOCK) return s;
+	if (dualshock()) return s;
 	return s | ((s >> DIATOM_BTN_SUP) & 0xFu);
 }
 
@@ -1049,6 +1051,12 @@ static int16_t cb_input_state(unsigned port, unsigned device,
 	if (port != 0 || device != RETRO_DEVICE_JOYPAD) return 0;
 
 	state = core_input();
+
+	/* The stick clicks, a DualShock's only (ADR-0050). Here and not in
+	 * button_map: SETMAP and INPUTS must go on knowing nothing of them. The
+	 * mask above has already taken out a click that is a hotkey's. */
+	if (dualshock() && id == RETRO_DEVICE_ID_JOYPAD_L3) return (state >> DIATOM_BTN_L3) & 1;
+	if (dualshock() && id == RETRO_DEVICE_ID_JOYPAD_R3) return (state >> DIATOM_BTN_R3) & 1;
 
 	/* OR, not first-match. Under an identity map no two canonical buttons
 	 * share a target so returning the first was always correct; remapping
