@@ -269,6 +269,9 @@ bool diatom_port_pointer(int16_t *x, int16_t *y);
  * first finger as the pointer (-1..1 over the game's picture both ways), without its own touch gestures. */
 void diatom_port_touch_core(bool on);
 
+/* The core's library_name once it has loaded and warmed up, NULL as the game ends, both from the emulation thread. */
+void diatom_port_emu_thread(const char *core);
+
 /* The stylus hotkey (HK_STYLUS), every frame: held or not. A port with no
  * panel but a stick (the GKD, TortOS plorpos-46o.4) moves a cursor over the
  * split's bottom screen with the stick and has diatom_port_pointer press it

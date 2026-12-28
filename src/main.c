@@ -1083,6 +1083,9 @@ __attribute__((weak)) void diatom_port_core_name(const char *name) { (void)name;
 /* Optional port hook: the core's reported fps once per game as it starts, and 0 as it ends (the Flip retimes its panel
  * to it, TortOS plorpos-f1p.68). */
 __attribute__((weak)) void diatom_port_content_fps(double fps) { (void)fps; }
+/* Optional port hook: the core's library_name once its own threads exist, NULL as the game ends. A port may place the
+ * emulation thread, the one calling, for that core. */
+__attribute__((weak)) void diatom_port_emu_thread(const char *core) { (void)core; }
 /* The core reads a touch panel's finger over its whole picture (PokeDaisy's companion, HUD and quick menu: a port with a
  * panel passes it as the libretro pointer, TortOS plorpos-oe0.41). */
 __attribute__((weak)) void diatom_port_touch_core(bool on) { (void)on; }
@@ -2384,6 +2387,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * A quarter of the capacity, not the target: a core that pushes in chunks (fake-08: 1600 frames every second frame, into a
 	 * sink that drains in steps of 1024) peaks about 2600 frames above the level the loop samples, and starting at the full
 	 * 2048 put those peaks on the 4096 cap within the first half second on the Flip (measured 2026-11-12). */
+	diatom_port_emu_thread(si.library_name);   /* after the load and the warmup: threads made later inherit it */
 	diatom_audio_prime();
 	t_start = diatom_port_now_us();
 	next_us = (double)t_start;
@@ -3021,6 +3025,7 @@ static int run_session_inner(const diatom_session *sn)
 	if (stop || g_terminate) diatom_proto_send("STOPPING");
 	diatom_env_core_log_flush();
 	log_guard_end();
+	diatom_port_emu_thread(NULL);   /* before the exit saves, whose writer is a new thread */
 
 	if (g_terminate)
 		printf("diatom: terminated by signal; saving\n");

@@ -28,6 +28,7 @@
  *
  * This file does not include libretro.h and must never need to.
  */
+#define _GNU_SOURCE   /* sched_setaffinity */
 #include <SDL.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -38,6 +39,7 @@
 #include <alsa/asoundlib.h>
 #endif
 #include <pthread.h>
+#include <sched.h>
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -501,6 +503,41 @@ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
 void diatom_port_audio_get(char *out, size_t cap)
 {
 	if (out && cap) snprintf(out, cap, "%s", g_audio_dev);
+}
+
+/* The N64 on the GKD's big cores (TortOS plorpos-0spp.76). The scheduler moved arqN64's emulation thread between the
+ * A53s and the A72s, and on an A53 a frame did not fit: Ocarina of Time's title ran 57.9 fps with about 24 resyncs in
+ * 50 s, pinned 59.8 with 2. Only the calling thread moves; the core's and SDL's own already exist and keep every CPU.
+ * The big cores are the ones the kernel rates highest; where all rate the same nothing is pinned. Other cores are not
+ * measured, and the RG DS (four equal cores) and the Rotate are left alone. */
+void diatom_port_emu_thread(const char *core)
+{
+#if !defined(DIATOM_PORT_RGDS) && !defined(DIATOM_PORT_ROTATE)
+	static cpu_set_t was;
+	static bool pinned;
+	cpu_set_t big;
+	long cap, top = 0;
+	int c, n = 0, cpus = 0;
+	char path[64];
+	FILE *f;
+
+	if (pinned) { sched_setaffinity(0, sizeof was, &was); pinned = false; }
+	if (!core || strcmp(core, "arqN64") || sched_getaffinity(0, sizeof was, &was)) return;
+	CPU_ZERO(&big);
+	for (c = 0; c < CPU_SETSIZE; c++) {
+		snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+		if (!(f = fopen(path, "r"))) break;
+		if (fscanf(f, "%ld", &cap) != 1) cap = 0;
+		fclose(f);
+		cpus++;
+		if (cap > top) { top = cap; n = 0; CPU_ZERO(&big); }
+		if (cap == top) { CPU_SET(c, &big); n++; }
+	}
+	if (n && n < cpus) pinned = !sched_setaffinity(0, sizeof big, &big);
+	if (pinned) printf("diatom: %s emulation thread on the %d big cores\n", core, n);
+#else
+	(void)core;
+#endif
 }
 
 bool diatom_port_init(diatom_port_caps *out)
