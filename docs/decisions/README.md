@@ -51,7 +51,7 @@ never started.
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-separate-repository.md) | Build the frontend in its own repository | Accepted |
-| [0003](0003-digital-only-input.md) | Digital-only input - no analog support | Accepted |
+| [0003](0003-digital-only-input.md) | Digital-only input - no analog support | Superseded by 0050 |
 | [0004](0004-name-the-project-diatom.md) | Name the project Diatom | Accepted |
 | [0005](0005-system-inclusion-criteria.md) | System inclusion criteria | Accepted |
 | [0006](0006-keep-all-cores-resident.md) | Keep all cores resident; never unload | Accepted |
@@ -98,3 +98,4 @@ never started.
 | [0047](0047-the-microphone-is-the-ports.md) | The microphone is the port's, and the core opens it | Accepted |
 | [0048](0048-the-vsync-lock-is-not-on-by-default-beyond-pokedaisy.md) | The vsync lock is not on by default for cores other than PokeDaisy | Accepted (Flip: superseded by 0049) |
 | [0049](0049-the-flip-retimes-its-panel-and-locks-every-core.md) | On the Miyoo Mini Flip, retime the panel to the core and lock every core to it | Accepted |
+| [0050](0050-sticks-for-the-cores-that-ask-a-dualshock-by-choice.md) | Sticks go to the cores that ask, and a DualShock is the launcher's choice | Accepted |

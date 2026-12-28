@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate check-jacktop check-gkdvol
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -580,6 +580,16 @@ $(BUILD)/dpadstick-test: test/dpadstick_test.c src/dpadstick.c src/dpadstick.h
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Isrc $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/dpadstick_test.c src/dpadstick.c
 .PHONY: check-dpadstick
+
+# The left stick as the d-pad, and not with a DualShock (ADR-0050). Host compiler.
+check-padfold: $(BUILD)/padfold-test
+	@./$(BUILD)/padfold-test
+
+$(BUILD)/padfold-test: test/padfold_test.c src/env.c src/dpadstick.c src/diatom.h
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/padfold_test.c src/env.c src/dpadstick.c src/options.c src/stylus.c
+.PHONY: check-padfold
 
 # The DS Focus layouts' rectangles (TortOS plorpos-reo.21). Host compiler.
 check-dslayout: $(BUILD)/dslayout-test

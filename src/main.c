@@ -69,6 +69,7 @@ typedef struct diatom_session {
 	const char   *cheevos;    /* an achievement set to watch, ADR-0026 */
 	int           console;    /* which console's address space it is written against */
 	int           disc;       /* image to start an .m3u on, -1 = the core's choice */
+	bool          dualshock;  /* a DualShock in port 0, not the plain pad (ADR-0050) */
 	long          limit;
 	int           mode;
 	diatom_filter filter;
@@ -656,6 +657,7 @@ static void usage(void)
 		"              [--load-state <file> [--older-state <free slot>]] [--state-on-exit <file>]\n"
 		"              [--firmware <name>]  required in --system, checked first\n"
 		"              [--disc <n>]         multi-disc content: start on image n (0-based)\n"
+		"              [--pad dualshock]    PlayStation: a DualShock in port 1, ADR-0050\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
 		"              [--shots <dir>]     the screenshot hotkey's folder, made if missing\n"
 		"              [--socket <path>]   launcher protocol, ADR-0009\n"
@@ -2175,11 +2177,12 @@ static int run_session_inner(const diatom_session *sn)
 	 * there, and it puts Genesis X, Y and Z on L1, X and R1.
 	 *
 	 * So this is "give me the core's ordinary pad", not a choice between pad
-	 * types, and it is the right call for every core here. A core that wants a
-	 * specific device type needs the controller_type field in diatom_policy,
-	 * which is still unused, and a launcher that knows to ask. Digital-only
-	 * (ADR-0003) removes axes, not device types. */
-	g_core->set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+	 * types, and it is the right call for every core here unless the
+	 * launcher asks for a DualShock, which pcsx_rearmed has as a device type
+	 * and not as a core option (ADR-0050). Set on every RUN: the core is
+	 * resident and the last game's pad must not stay in the port. */
+	g_core->controller_type = sn->dualshock ? DIATOM_PAD_DUALSHOCK : RETRO_DEVICE_JOYPAD;
+	g_core->set_controller_port_device(0, g_core->controller_type);
 
 	/* SRAM first: it is the game's own data and is not optional. A state, if
 	 * the launcher asked for one, is layered on top - and a state that fails
@@ -3251,6 +3254,7 @@ int main(int argc, char **argv)
 	diatom_filter start_filter;
 	long limit = 0;
 	int i, start_mode = -1, console = 0, disc = -1;
+	bool dualshock = false;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--core") && i + 1 < argc) core_path = argv[++i];
@@ -3276,6 +3280,8 @@ int main(int argc, char **argv)
 			console = (int)strtol(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--disc") && i + 1 < argc)
 			disc = (int)strtol(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--pad") && i + 1 < argc)
+			dualshock = !strcmp(argv[++i], "dualshock");
 		else if (!strcmp(argv[i], "--tap-audio") && i + 1 < argc) tap = argv[++i];
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc) sock = argv[++i];
 		else if (!strcmp(argv[i], "--cores") && i + 1 < argc) cores_dir = argv[++i];
@@ -3446,6 +3452,7 @@ int main(int argc, char **argv)
 			sn.cheevos    = m.cheevos[0]    ? m.cheevos    : NULL;
 			sn.console    = m.console;
 			sn.disc       = m.disc;
+			sn.dualshock  = m.dualshock;
 			sn.mode   = start_mode;
 			sn.filter = start_filter;
 			/* The game's own mode from its first frame. Sent after RUN, as
@@ -3501,7 +3508,7 @@ int main(int argc, char **argv)
 			.core = core_path, .rom = rom_path, .shot = shot_path,
 			.state_load = state_load, .older = older, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
-			.cheevos = cheevos_path, .console = console, .disc = disc,
+			.cheevos = cheevos_path, .console = console, .disc = disc, .dualshock = dualshock,
 			.limit = limit, .mode = start_mode, .filter = start_filter,
 			.list_only = list_options,
 		};

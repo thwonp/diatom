@@ -65,7 +65,7 @@ typedef struct {
 	bool split;                 /* draws a DS split itself (diatom_port_split) */
 } diatom_port_caps;
 
-/* Canonical Diatom buttons. Digital only - ADR-0003, no analog axes anywhere.
+/* Canonical Diatom buttons. Buttons only; the axes are diatom_port_sticks (ADR-0050).
  * Bit positions within diatom_port_input_state(). Deliberately NOT libretro's
  * RETRO_DEVICE_ID_JOYPAD_*: the near-identity mapping is what keeps libretro.h
  * out of the port. Device quirks - the Brick reporting its front keys as
@@ -87,7 +87,7 @@ enum {
 	 * key for it (the GKD's Home); on the Brick it simply never appears. */
 	DIATOM_BTN_HOTKEY,
 	/* A stick click, where the device has a stick (Brick Pro, GKD). Diatom's
-	 * own like MENU: never forwarded to a core (no shipped core wants L3) and
+	 * own like MENU: forwarded only as a DualShock's L3 (ADR-0050) and
 	 * unmappable; it exists to be chosen as the hotkey modifier
 	 * (plorpos-gkd.43.1). */
 	DIATOM_BTN_L3,
@@ -98,9 +98,9 @@ enum {
 	 * the stick is still the d-pad. Same order as UP/DOWN/LEFT/RIGHT. */
 	DIATOM_BTN_SUP, DIATOM_BTN_SDOWN, DIATOM_BTN_SLEFT, DIATOM_BTN_SRIGHT,
 	/* The Brick Pro's second stick: its click and its four directions.
-	 * Diatom's own like L3, and NOT folded onto anything - no shipped core
-	 * wants a second stick, so these exist only to be hotkeys (a modifier
-	 * choice, and triggers on either layer; ADR-0044). */
+	 * Diatom's own like L3, and NOT folded onto anything: hotkeys only (a
+	 * modifier choice, and triggers on either layer; ADR-0044), but for the
+	 * click, which is also a DualShock's R3 (ADR-0050). */
 	DIATOM_BTN_R3,
 	DIATOM_BTN_RSUP, DIATOM_BTN_RSDOWN, DIATOM_BTN_RSLEFT, DIATOM_BTN_RSRIGHT,
 	/* The Bricks' two function keys, Fn1 the left and Fn2 the right, freed
