@@ -65,7 +65,7 @@ typedef struct {
 	bool split;                 /* draws a DS split itself (diatom_port_split) */
 } diatom_port_caps;
 
-/* Canonical Diatom buttons. Digital only - ADR-0003, no analog axes anywhere.
+/* Canonical Diatom buttons. Buttons only; the axes are diatom_port_sticks (ADR-0050).
  * Bit positions within diatom_port_input_state(). Deliberately NOT libretro's
  * RETRO_DEVICE_ID_JOYPAD_*: the near-identity mapping is what keeps libretro.h
  * out of the port. Device quirks - the Brick reporting its front keys as

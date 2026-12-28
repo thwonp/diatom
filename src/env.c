@@ -65,6 +65,9 @@ _Static_assert(DIATOM_BTN_SDOWN == DIATOM_BTN_SUP + 1 && DIATOM_BTN_SLEFT == DIA
 static uint32_t core_input(void)
 {
 	uint32_t s = diatom_port_input_state() & ~g_suppress;
+
+	/* A DualShock's stick is read as a stick, so it is not the d-pad too (ADR-0050). */
+	if (g_bound && g_bound->controller_type == DIATOM_PAD_DUALSHOCK) return s;
 	return s | ((s >> DIATOM_BTN_SUP) & 0xFu);
 }
 
@@ -766,8 +769,8 @@ static void relabel(void)
 static void capture_descriptors(const struct retro_input_descriptor *d)
 {
 	memset(g_retro_label, 0, sizeof g_retro_label);
-	/* Port 0 only. Multiple controller ports are not in scope (ADR-0003 keeps
-	 * input digital; nothing here has asked for a second pad yet), and taking
+	/* Port 0 only. Multiple controller ports are not in scope (nothing
+	 * here has asked for a second pad yet), and taking
 	 * port 0's labels is right for the single-player case that does exist. */
 	for (; d && d->description; d++)
 		if (d->port == 0 && d->device == RETRO_DEVICE_JOYPAD &&

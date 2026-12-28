@@ -366,6 +366,27 @@ send("DISC"); check("and the next RUN without it is back on the first", drain(),
       ["DISC\tindex=0\tcount=2\ttray=closed\tlabel=Stub Disc 1"])
 stop()
 
+# ADR-0050: RUN's pad=dualshock, for that game only, and a resumed state made
+# with the other pad gets this game's plugged in afresh. 1 is the plain pad,
+# 517 pcsx_rearmed's DualShock, 0 an empty port.
+os.mkdir(f"{tmp}/pad")
+pst = f"{tmp}/pad/auto.state"
+def pads(extra):
+    log = pathlib.Path(f"{tmp}/pad/stubcore.pad")
+    if log.exists(): log.unlink()
+    send(f"RUN\tcore={ROOT}/build/desktop/stubcore.so\tsave={tmp}/pad\texit_state={pst}{extra}")
+    got = drain(2.0)
+    check_that(f"RUN{extra.replace(pst, '<state>')!r} runs", "RUNNING" in got, got)
+    stop()
+    return log.read_text().split()
+check("pad=dualshock puts a DualShock in the port", pads("\tpad=dualshock"), ["517"])
+check("and its own state resumes without a replug", pads(f"\tpad=dualshock\tresume={pst}"), ["517"])
+check("the next RUN without it has the plain pad, plugged in afresh over a DualShock state",
+      pads(f"\tresume={pst}"), ["1", "0", "1"])
+check("a DualShock over a plain pad's state is plugged in afresh",
+      pads(f"\tpad=dualshock\tresume={pst}"), ["517", "0", "517"])
+check("an unknown pad is the plain one", pads("\tpad=negcon"), ["1"])
+
 # --- ADR-0026: achievements over the protocol ------------------------------
 # The unit test (make check-cheevos) proves the mapping and the evaluation.
 # This proves the WIRING: that a set named on RUN is read, that the frame call
