@@ -1375,8 +1375,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 			diatom_proto_send("RUNNING");
 			return true;
 		case DIATOM_MSG_FLUSH:
-			diatom_save_now();
-			diatom_proto_send("FLUSHED");
+			diatom_proto_send(diatom_save_now() ? "FLUSHED" : "FLUSHED\tfailed=1");
 			break;
 		case DIATOM_MSG_STOP:
 			g_stop_lazy = m.lazy;
@@ -2846,7 +2845,7 @@ static int run_session_inner(const diatom_session *sn)
 			diatom_msg m;
 			switch (diatom_proto_poll(&m, 0, true)) {
 			case DIATOM_MSG_STOP: stop = true; g_stop_lazy = m.lazy; g_stop_us = diatom_port_now_us(); break;
-			case DIATOM_MSG_FLUSH: diatom_save_now(); diatom_proto_send("FLUSHED"); break;
+			case DIATOM_MSG_FLUSH: diatom_proto_send(diatom_save_now() ? "FLUSHED" : "FLUSHED\tfailed=1"); break;
 			case DIATOM_MSG_QUIT: stop = true; g_quit_requested = true; break;
 			/* Consumed at the top of the next frame, beside the MENU press it
 			 * stands in for - not here, because the menu takes the display and

@@ -215,7 +215,7 @@ typedef enum {
 	DIATOM_MSG_NONE = 0,
 	DIATOM_MSG_RUN,
 	DIATOM_MSG_STOP,
-	DIATOM_MSG_FLUSH,      /* SRAM to the card, then FLUSHED (plorpos-2wl.12) */
+	DIATOM_MSG_FLUSH,      /* SRAM to the card, then FLUSHED, with failed=1 if it is not there (plorpos-2wl.12) */
 	DIATOM_MSG_QUIT,
 	DIATOM_MSG_PAUSE,      /* open the menu, as a MENU press would */
 	DIATOM_MSG_SETIDLE,    /* report idleness after `ms` without input; 0 off */
@@ -391,9 +391,9 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 void diatom_save_rtc_hold(void);    /* before each core_run(); rtcfile.h */
 void diatom_save_rtc_release(void); /* and after it */
 bool diatom_save_tick(void);       /* once per frame; true when it scheduled a write */
-void diatom_save_now(void);        /* synchronous, through the writer; FLUSH */
+bool diatom_save_now(void);        /* synchronous, through the writer; FLUSH. False: not on the card */
 void diatom_save_kick(void);       /* queues a write if SRAM changed, never waits; PAUSE */
-void diatom_save_flush(void);      /* synchronous; exit and signal paths */
+bool diatom_save_flush(void);      /* synchronous; exit and signal paths. False as above */
 void diatom_save_shutdown(void);
 bool diatom_state_save(diatom_core *c, const char *path);
 /* Serialised now, written behind: same write, fsync, rename, sync, on a thread.

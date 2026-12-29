@@ -21,6 +21,7 @@
 #include <stdarg.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +93,7 @@ static size_t      g_rtc_size;
 static char        g_rtc_path[1024];
 static uint8_t     g_rtc_shadow[64];
 static bool        g_rtc_dirty;     /* no file yet: the first flush creates it */
+static uint64_t    g_rtc_retry;     /* after a failed write: when the tick may try again */
 static struct rtc_standin g_standin;
 static uint64_t    g_last_write;
 
@@ -100,7 +102,7 @@ static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  g_done = PTHREAD_COND_INITIALIZER;
 static bool            g_pending, g_busy, g_stop, g_running;
-static _Atomic bool    g_srm_bad;     /* the last write failed: g_shadow is not what the card holds */
+static atomic_bool     g_failed;   /* the last write did not reach the card: g_shadow is not what is there */
 
 static uint64_t now_us(void)
 {
@@ -196,7 +198,10 @@ void diatom_save_crash_wait(void)
  * an unsynced power cut survived. It likely also narrows the window in which
  * a reset mid-writeback can leave exFAT's bitmap and directory disagreeing,
  * the suspected cause of cross-linked files (TortOS-pq0). About 25 ms on the
- * card, on the writer thread for SRAM, so never in a frame. */
+ * card, on the writer thread for SRAM, so never in a frame.
+ *
+ * An fsync or a close that fails is a write that failed: the card may hold any
+ * part of the new file, so it must not take the good one's place. */
 static bool write_file(const char *path, const void *data, size_t n)
 {
 	char tmp[1088];
@@ -278,27 +283,36 @@ static bool srm_write(const void *data)
 {
 	SAVING;   /* the kept copy and the save are one */
 	if (g_srm_keep) srm_keep();
+	if (!write_atomic(g_sram_path, data, g_sram_size)) return false;
 	g_srm_keep = false;
-	return write_atomic(g_sram_path, data, g_sram_size);
+	return true;
 }
 
-static bool srm_dirty(void) { return g_srm_bad || memcmp(g_sram, g_shadow, g_sram_size); }
+/* Something the card does not have. Every way to write asks this, so a write
+ * that failed is tried again by the next of them, the tick's a minute later. */
+static bool srm_unsaved(void)
+{
+	return g_failed || memcmp(g_sram, g_shadow, g_sram_size);
+}
 
 static void *writer(void *arg)
 {
+	bool ok;
+
 	pthread_mutex_lock(&g_mx);
 	for (;;) {
 		while (!g_pending && !g_stop)
 			pthread_cond_wait(&g_cv, &g_mx);
 		if (g_stop && !g_pending) break;
-		g_pending = g_srm_bad = false;
+		g_pending = false;
 		g_busy = true;
 		pthread_mutex_unlock(&g_mx);
 
-		if (!srm_write(g_staging)) g_srm_bad = true;
+		ok = srm_write(g_staging);
 
 		pthread_mutex_lock(&g_mx);
 		g_busy = false;
+		g_failed = !ok;
 		pthread_cond_broadcast(&g_done);
 	}
 	pthread_mutex_unlock(&g_mx);
@@ -413,6 +427,7 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	g_rtc_size = c->get_memory_size(RETRO_MEMORY_RTC);
 	g_rtc      = g_rtc_size ? c->get_memory_data(RETRO_MEMORY_RTC) : NULL;
 	memset(&g_standin, 0, sizeof g_standin);
+	g_rtc_retry = 0;
 	if (!g_rtc || g_rtc_size > sizeof g_rtc_shadow) g_rtc_size = 0;
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
@@ -476,7 +491,8 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	 * the new writer quit on arrival and every later save waited on a thread
 	 * that was gone - or wrote this game's uninitialized staging buffer once,
 	 * when an orphaned g_pending let it past the check (plorpos-gkd.75). */
-	g_stop = g_pending = g_busy = g_srm_bad = false;
+	g_stop = g_pending = g_busy = false;
+	g_failed = false;
 	if (pthread_create(&g_writer, NULL, writer, NULL) == 0)
 		g_running = true;
 	else
@@ -519,29 +535,35 @@ static bool rtc_keep_ahead(void)
 	return replace_file_sync(g_rtc_path, kept) == 0;
 }
 
-/* The clock's base time, when it differs from what is on the card (or there is no file yet). */
-static void rtc_flush(void)
+/* The clock's base time, when it differs from what is on the card (or there is no file yet).
+ * False when it had to be written and was not. */
+static bool rtc_flush(void)
 {
-	if (!g_rtc_size) return;
-	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return; /* never the stand-in */
-	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return;
+	if (!g_rtc_size) return true;
+	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return true; /* never the stand-in */
+	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return true;
 	SAVING;   /* from here: keeping the old clock leaves no .rtc until the new one is written */
-	if (!rtc_keep_ahead()) return;
-	if (write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
-		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
-		g_rtc_dirty = false;
+	if (!rtc_keep_ahead() || !write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
+		g_rtc_retry = now_us() + WRITE_INTERVAL_US;
+		return false;
 	}
+	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+	g_rtc_dirty = false;
+	g_rtc_retry = 0;
+	return true;
 }
 
 bool diatom_save_tick(void)
 {
-	if (g_rtc_size && !g_rtc_dirty && memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) rtc_flush();
+	/* On the frame thread, so after a failure not again every frame. */
+	if (g_rtc_size && !g_rtc_dirty && memcmp(g_rtc, g_rtc_shadow, g_rtc_size) &&
+	    (!g_rtc_retry || now_us() >= g_rtc_retry)) rtc_flush();
 	if (!g_sram_size || !g_running) return false;
 	/* memcmp of at most 128 KB, tens of microseconds. Cheap enough to do every
 	 * frame, and most frames find nothing: only games that actually save touch
 	 * this. NES carts are the exception - they use battery RAM as work RAM and
 	 * change it constantly, which is what the interval is really bounding. */
-	if (!srm_dirty()) return false;
+	if (!srm_unsaved()) return false;
 	if (now_us() - g_last_write < WRITE_INTERVAL_US) return false;
 
 	pthread_mutex_lock(&g_mx);
@@ -559,18 +581,20 @@ bool diatom_save_tick(void)
 
 /* Now rather than at the next interval, and returns once it is on the card.
  * Through the writer, never beside it: a second writer would share its .tmp,
- * and a write it had queued could land after this newer one. */
-void diatom_save_now(void)
+ * and a write it had queued could land after this newer one. False when it is
+ * not on the card; it still counts as unsaved then. */
+bool diatom_save_now(void)
 {
-	rtc_flush();
-	if (!g_sram_size) return;
-	if (!g_running) { diatom_save_flush(); return; }
+	bool ok;
+
+	if (!g_running) return diatom_save_flush();
+	ok = rtc_flush();
 
 	pthread_mutex_lock(&g_mx);
 	/* The writer reads g_staging outside the lock while it is busy. */
 	while (g_busy)
 		pthread_cond_wait(&g_done, &g_mx);
-	if (srm_dirty()) {
+	if (srm_unsaved()) {
 		memcpy(g_staging, g_sram, g_sram_size);
 		memcpy(g_shadow,  g_sram, g_sram_size);
 		g_pending = true;
@@ -578,8 +602,10 @@ void diatom_save_now(void)
 	}
 	while (g_pending || g_busy)
 		pthread_cond_wait(&g_done, &g_mx);
+	ok = !g_failed && ok;
 	pthread_mutex_unlock(&g_mx);
 	g_last_write = now_us();
+	return ok;
 }
 
 /* The pause's version: the write is started and nobody waits for it. A busy
@@ -590,7 +616,7 @@ void diatom_save_kick(void)
 {
 	if (!g_sram_size || !g_running) return;
 	pthread_mutex_lock(&g_mx);
-	if (!g_busy && !g_pending && srm_dirty()) {
+	if (!g_busy && !g_pending && srm_unsaved()) {
 		memcpy(g_staging, g_sram, g_sram_size);
 		memcpy(g_shadow,  g_sram, g_sram_size);
 		g_pending = true;
@@ -600,20 +626,20 @@ void diatom_save_kick(void)
 	pthread_mutex_unlock(&g_mx);
 }
 
-void diatom_save_flush(void)
+bool diatom_save_flush(void)
 {
-	rtc_flush();
-	if (!g_sram_size) return;
-	if (!srm_dirty()) return;
+	bool ok = rtc_flush();
+
+	if (!g_sram_size || !srm_unsaved()) return ok;
 
 	/* Synchronous on purpose. This runs on the exit and signal paths, where a
 	 * stall costs nothing and a missed write costs the player's progress. */
-	if (srm_write(g_sram)) {
-		g_srm_bad = false;
-		memcpy(g_shadow, g_sram, g_sram_size);
-		logf_(DIATOM_LOG_INFO, "save: flushed %zu bytes to %s",
-		      g_sram_size, g_sram_path);
-	}
+	g_failed = !srm_write(g_sram);
+	if (g_failed) return false;
+	memcpy(g_shadow, g_sram, g_sram_size);
+	logf_(DIATOM_LOG_INFO, "save: flushed %zu bytes to %s",
+	      g_sram_size, g_sram_path);
+	return ok;
 }
 
 void diatom_save_shutdown(void)
@@ -958,7 +984,7 @@ static void *lazy_write(void *arg)
 		pthread_mutex_lock(&g_mx);
 		while (g_pending || g_busy) pthread_cond_wait(&g_done, &g_mx);
 		pthread_mutex_unlock(&g_mx);
-		if (g_srm_bad) srm_mark((struct state_header *)g_lz.buf);   /* the old one is still there */
+		if (g_failed) srm_mark((struct state_header *)g_lz.buf);   /* the old one is still there */
 		g_lz.buf = state_pack(g_lz.buf, g_lz.payload, &g_lz.total);
 		g_lz.aside = kept_aside(g_lz.path);
 	}
@@ -1345,6 +1371,42 @@ static bool pdds201_pair(const char *oname, const char *over, const char *nname,
 	       !strcmp(nname, "PokeDaisy DS") && !strcmp(nver, "1.7.0-beta-desktop");
 }
 
+/* Every state goes to the core through here. A core may load part of one, the
+ * battery memory and the clock included, and then refuse it, and the save on
+ * the card would follow. So a refusal puts those two back as they were.
+ *
+ * Only those two, not a snapshot like state_compat_try's: that is the whole
+ * machine serialized, tens of MB on N64, PSP and DS, at every resume that
+ * works. This is one memcpy, 128 KB at most in nearly every game. The writer
+ * thread cannot see the half-loaded memory: it reads g_staging, which only
+ * this thread fills, and not from inside the core. */
+static bool state_unserialize(diatom_core *c, const void *buf, size_t n)
+{
+	static const unsigned id[2] = { RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_RTC };
+	const bool has = c->get_memory_data && c->get_memory_size;
+	uint8_t *was[2] = { NULL, NULL };
+	size_t   len[2] = { 0, 0 };
+	bool     ok = true;
+	void    *p;
+	int      i;
+
+	for (i = 0; has && i < 2; i++) {
+		len[i] = c->get_memory_size(id[i]);
+		p = len[i] ? c->get_memory_data(id[i]) : NULL;
+		if (!p) continue;
+		if ((was[i] = malloc(len[i]))) memcpy(was[i], p, len[i]);
+		else ok = false;
+	}
+	if (!ok) logf_(DIATOM_LOG_ERROR, "state: no memory to keep the save in, not tried");
+	else if (!(ok = c->unserialize(buf, n)))
+		for (i = 0; i < 2; i++)       /* asked again: the core may have moved it */
+			if (was[i] && c->get_memory_size(id[i]) == len[i] &&
+			    (p = c->get_memory_data(id[i]))) memcpy(p, was[i], len[i]);
+	free(was[0]);
+	free(was[1]);
+	return ok;
+}
+
 /* Snapshot, load, roll back. The marker is already down. */
 static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
                              const char **why)
@@ -1358,11 +1420,11 @@ static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
 		*why = "no snapshot to roll back to, not tried";
 		return false;
 	}
-	ok = c->unserialize(buf, n);
+	ok = state_unserialize(c, buf, n);
 	*why = "loaded";
 	if (!ok) {
 		*why = "refused by the core, rolled back";
-		if (!c->unserialize(snap, sn)) {
+		if (!state_unserialize(c, snap, sn)) {
 			*why = "refused by the core, rollback refused too, game reset";
 			if (c->reset) c->reset();
 		}
@@ -1540,7 +1602,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		if (ok) { pad_fit(c, &h); diatom_cheevos_runtime_reset(); }
 		return ok ? LOAD_OK : LOAD_REFUSED;
 	}
-	ok = c->unserialize(buf, h.payload);
+	ok = state_unserialize(c, buf, h.payload);
 	marker_clear(path);
 	free(buf);
 	logf_(DIATOM_LOG_INFO, "state: %s %s",

@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-outgate check-jacktop check-gkdvol
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-savefail check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -544,6 +544,17 @@ $(BUILD)/mbc2-test: test/mbc2_test.c src/save.c src/core.c src/zip.c src/diatom.
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
 	   -fno-sanitize-recover=all -o $@ test/mbc2_test.c src/save.c src/core.c src/zip.c $(LZ4_DIR)/lz4.c -lpthread -ldl -lm
 .PHONY: check-mbc2
+
+# A write the card refuses leaves the old save there and is tried again, and a state the core refuses
+# leaves the battery save alone (TortOS plorpos-b94k.60). Host compiler.
+check-savefail: $(BUILD)/savefail-test
+	@./$(BUILD)/savefail-test
+
+$(BUILD)/savefail-test: test/savefail_test.c src/save.c src/replace.h src/diatom.h $(LZ4_DIR)/lz4.c
+	@mkdir -p $(BUILD)
+	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
+	   -fno-sanitize-recover=all -o $@ test/savefail_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
+.PHONY: check-savefail
 
 # port/gkd.c's volume worker, its own lines, on a made-up wpctl
 # (test/gkdvol_test.c; TortOS plorpos-lxzb.49).
