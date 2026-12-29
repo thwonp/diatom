@@ -32,7 +32,8 @@
  *
  * STUBCORE_SAVEDIR_PROBE=1 makes retro_load_game write an empty
  * stubcore.probe into the dir GET_SAVE_DIRECTORY names, so a test can see
- * which save dir a game was given without the stub having a battery.
+ * which save dir a game was given without the stub having a battery. The
+ * devices put in port 0 go to stubcore.pad there, one a line.
  *
  * STUBCORE_SRAM=1 gives it a battery: 64 bytes of SAVE_RAM that, like a real
  * core's, outlive the game, and whose first byte goes up by one at frame 30 of
@@ -170,7 +171,16 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
-{ (void)port; (void)device; }
+{
+	/* STUBCORE_SAVEDIR_PROBE: every device put in port 0, a line each, in stubcore.pad. */
+	const char *dir = NULL;
+	char path[1024];
+	FILE *f;
+
+	if (port || !getenv("STUBCORE_SAVEDIR_PROBE") || !env(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir) return;
+	snprintf(path, sizeof path, "%s/stubcore.pad", dir);
+	if ((f = fopen(path, "a"))) { fprintf(f, "%u\n", device); fclose(f); }
+}
 
 /* Deliberate faults. `volatile` throughout and no inlining, because -O2 is
  * entitled to assume undefined behavior never happens: an unguarded null store

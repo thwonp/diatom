@@ -1039,8 +1039,10 @@ Two levers the spike discovered:
       in Contra 2026-08-26. Ten of the twelve are values the launcher also has
       a level for. Step count remains launcher policy.
       [measurement](spikes/2026-08-26-backlight-floor.md)
-- [x] **[LB]** Analog sticks: **no analog support at all** →
-      **[ADR-0003](decisions/0003-digital-only-input.md)** *(Accepted)*
+- [x] **[LB]** Analog sticks: no analog support at all
+      ([ADR-0003](decisions/0003-digital-only-input.md)), superseded: sticks go
+      to the cores that ask, and a PlayStation game gets a DualShock when the
+      launcher says so → **[ADR-0050](decisions/0050-sticks-for-the-cores-that-ask-a-dualshock-by-choice.md)** *(Accepted)* (plorpos-gkd.48)
 - [x] **[OPEN]** Button count is **not** a constraint. Six is the maximum any
       in-scope system asks (SNES, 6-button Genesis, CPS2), covered by the
       standard 4+L1/R1 mapping - the same layout SNES uses. An earlier claim
@@ -1057,7 +1059,8 @@ Two levers the spike discovered:
       `set_controller_port_device(0, RETRO_DEVICE_JOYPAD)` at load. Genesis 3-
       vs 6-button is correctness, not preference - some early games misbehave
       with a 6-button pad, which is why the real pad has a Mode switch. Digital-
-      only removed axes, not device types; a non-default type is a core option.
+      only removed axes, not device types. One type is the launcher's to ask
+      for, the DualShock (ADR-0050).
 - [x] **[OPEN]** Brick physical controls → **measured 2026-08-24**, firmware
       1.1.1, every cap pressed in a known order twice under `DIATOM_INPUT_DEBUG`.
       The map is in `brick.c`. Worth keeping the reason it was measured rather

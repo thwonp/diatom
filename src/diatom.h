@@ -26,11 +26,13 @@
 typedef struct {
 	const char   *system_dir;
 	const char   *save_dir;
-	unsigned      controller_type;   /* retro_set_controller_port_device */
 	diatom_pixfmt pixfmt;
 	bool          pixfmt_set;
 	bool          supports_no_game; /* core declared SET_SUPPORT_NO_GAME */
 } diatom_policy;
+
+/* pcsx_rearmed's RETRO_DEVICE_PSE_DUALSHOCK (frontend/libretro.c), ADR-0050. */
+#define DIATOM_PAD_DUALSHOCK RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
 
 /* ---- a loaded core ------------------------------------------------------- */
 typedef struct {
@@ -38,6 +40,7 @@ typedef struct {
 	const char *path;
 	bool        initialized;     /* retro_init has run */
 	bool        game_loaded;
+	unsigned    controller_type; /* what this game has in port 0; set at every RUN */
 	/* The bytes handed to retro_load_game, held until retro_unload_game. NULL
 	 * for a need_fullpath core. See diatom_core_start. */
 	void       *content;
@@ -285,6 +288,7 @@ typedef struct {
 	/* Session persistence, ADR-0024: the launcher passes explicit paths
 	 * (ADR-0016), and these are how they arrive. All optional. */
 	char resume[1024];     /* RUN: state to load at start, if it exists */
+	bool dualshock;        /* RUN: pad=dualshock; absent or anything else is the plain pad (ADR-0050) */
 	char older[1024];      /* RUN: a free slot for `resume` when the game's save is newer than it */
 	char exit_state[1024]; /* RUN: state written on every way out */
 	bool lazy;             /* STOP: the exit state may reach the card after EXIT (menu Quit only) */
@@ -306,6 +310,7 @@ typedef struct {
 	 * launcher allows, on the same ladder - its Volume Limiter. -1 when
 	 * absent, which is no ceiling. */
 	int  lmax;
+	int  lmaxjack;         /* the same for a cable in the headphone jack (TortOS plorpos-lxzb.56) */
 	/* SETMUTE, ADR-0031, and SETQUIET, ADR-0032. Both booleans. The mute
 	 * is a cut measured inaudible at both ends, so nothing ramps it; quiet is
 	 * a step in the samples, so audio.c fades it. */

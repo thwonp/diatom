@@ -181,6 +181,7 @@ static void parse_line(char *line, diatom_msg *out)
 	out->every = -1;   /* absent is not 0, which means off */
 	out->disc  = -1;   /* absent is not 0, which is the first disc */
 	out->lmax  = -1;   /* absent is no ceiling, not a ceiling of 0 */
+	out->lmaxjack = -1;
 	field = strtok_r(line, "\t", &save);
 	if (!field) { out->kind = DIATOM_MSG_NONE; return; }
 
@@ -258,6 +259,7 @@ static void parse_line(char *line, diatom_msg *out)
 		else if (!strcmp(field, "slot")) snprintf(out->slot,  sizeof out->slot,  "%s", v);
 		else if (!strcmp(field, "resume"))
 			snprintf(out->resume, sizeof out->resume, "%s", v);
+		else if (!strcmp(field, "pad"))  out->dualshock = !strcmp(v, "dualshock");
 		else if (!strcmp(field, "older"))
 			snprintf(out->older, sizeof out->older, "%s", v);
 		else if (!strcmp(field, "save"))
@@ -288,6 +290,7 @@ static void parse_line(char *line, diatom_msg *out)
 		 * the key and still sets the level, so the launcher keeps its own
 		 * clamp as the fallback. */
 		else if (!strcmp(field, "max"))   out->lmax  = (int)strtol(v, NULL, 10);
+		else if (!strcmp(field, "maxjack")) out->lmaxjack = (int)strtol(v, NULL, 10);
 		/* SETHOTKEYS (TortOS plorpos-bn9.21): what a Menu hold does. */
 		else if (!strcmp(field, "hold"))  out->hold_off = !strcmp(v, "off");
 		/* OVERLAY's duration, into the same int. A second integer field whose

@@ -65,7 +65,7 @@ typedef struct {
 	bool split;                 /* draws a DS split itself (diatom_port_split) */
 } diatom_port_caps;
 
-/* Canonical Diatom buttons. Digital only - ADR-0003, no analog axes anywhere.
+/* Canonical Diatom buttons. Buttons only; the axes are diatom_port_sticks (ADR-0050).
  * Bit positions within diatom_port_input_state(). Deliberately NOT libretro's
  * RETRO_DEVICE_ID_JOYPAD_*: the near-identity mapping is what keeps libretro.h
  * out of the port. Device quirks - the Brick reporting its front keys as
@@ -87,7 +87,7 @@ enum {
 	 * key for it (the GKD's Home); on the Brick it simply never appears. */
 	DIATOM_BTN_HOTKEY,
 	/* A stick click, where the device has a stick (Brick Pro, GKD). Diatom's
-	 * own like MENU: never forwarded to a core (no shipped core wants L3) and
+	 * own like MENU: forwarded only as a DualShock's L3 (ADR-0050) and
 	 * unmappable; it exists to be chosen as the hotkey modifier
 	 * (plorpos-gkd.43.1). */
 	DIATOM_BTN_L3,
@@ -98,9 +98,9 @@ enum {
 	 * the stick is still the d-pad. Same order as UP/DOWN/LEFT/RIGHT. */
 	DIATOM_BTN_SUP, DIATOM_BTN_SDOWN, DIATOM_BTN_SLEFT, DIATOM_BTN_SRIGHT,
 	/* The Brick Pro's second stick: its click and its four directions.
-	 * Diatom's own like L3, and NOT folded onto anything - no shipped core
-	 * wants a second stick, so these exist only to be hotkeys (a modifier
-	 * choice, and triggers on either layer; ADR-0044). */
+	 * Diatom's own like L3, and NOT folded onto anything: hotkeys only (a
+	 * modifier choice, and triggers on either layer; ADR-0044), but for the
+	 * click, which is also a DualShock's R3 (ADR-0050). */
 	DIATOM_BTN_R3,
 	DIATOM_BTN_RSUP, DIATOM_BTN_RSDOWN, DIATOM_BTN_RSLEFT, DIATOM_BTN_RSRIGHT,
 	/* The Bricks' two function keys, Fn1 the left and Fn2 the right, freed
@@ -269,6 +269,9 @@ bool diatom_port_finger(void);   /* a finger is on the panel; weak: none */
 /* The core reads the finger over its whole picture (PokeDaisy, TortOS plorpos-oe0.41): a port with a panel passes its
  * first finger as the pointer (-1..1 over the game's picture both ways), without its own touch gestures. */
 void diatom_port_touch_core(bool on);
+
+/* The core's library_name once it has loaded and warmed up, NULL as the game ends, both from the emulation thread. */
+void diatom_port_emu_thread(const char *core);
 
 /* The stylus hotkey (HK_STYLUS), every frame: held or not. A port with no
  * panel but a stick (the GKD, TortOS plorpos-46o.4) moves a cursor over the
@@ -457,6 +460,10 @@ bool diatom_audio_quiet_get(void);
  * bar never shows above it. positions - 1 when there is no ceiling. The
  * host's; a port with volume keys asks it at each step. */
 int  diatom_volume_top(int positions);
+/* The same for a cable that goes into the headphone jack (SETLEVEL maxjack=,
+ * TortOS plorpos-lxzb.56): the port that sees it go in applies it with that
+ * very write, before the launcher has looked. */
+int  diatom_volume_top_jack(int positions);
 /* Whether a hold of volume key `key` (0 Vol+, 1 Vol-) is a skip now: quiet,
  * and the launcher has not given that hold back to the volume (SETSKIP). */
 bool diatom_skip_hold_get(int key);

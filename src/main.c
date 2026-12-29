@@ -73,6 +73,7 @@ typedef struct diatom_session {
 	const char   *cheevos;    /* an achievement set to watch, ADR-0026 */
 	int           console;    /* which console's address space it is written against */
 	int           disc;       /* image to start an .m3u on, -1 = the core's choice */
+	bool          dualshock;  /* a DualShock in port 0, not the plain pad (ADR-0050) */
 	long          limit;
 	int           mode;
 	diatom_filter filter;
@@ -701,6 +702,7 @@ static void usage(void)
 		"              [--load-state <file> [--older-state <free slot>]] [--state-on-exit <file>]\n"
 		"              [--firmware <name>]  required in --system, checked first\n"
 		"              [--disc <n>]         multi-disc content: start on image n (0-based)\n"
+		"              [--pad dualshock]    PlayStation: a DualShock in port 1, ADR-0050\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
 		"              [--shots <dir>]     the screenshot hotkey's folder, made if missing\n"
 		"              [--socket <path>]   launcher protocol, ADR-0009\n"
@@ -1129,6 +1131,9 @@ __attribute__((weak)) void diatom_port_core_name(const char *name) { (void)name;
 /* Optional port hook: the core's reported fps once per game as it starts, and 0 as it ends (the Flip retimes its panel
  * to it, TortOS plorpos-f1p.68). */
 __attribute__((weak)) void diatom_port_content_fps(double fps) { (void)fps; }
+/* Optional port hook: the core's library_name once its own threads exist, NULL as the game ends. A port may place the
+ * emulation thread, the one calling, for that core. */
+__attribute__((weak)) void diatom_port_emu_thread(const char *core) { (void)core; }
 /* The core reads a touch panel's finger over its whole picture (PokeDaisy's companion, HUD and quick menu: a port with a
  * panel passes it as the libretro pointer, TortOS plorpos-oe0.41). */
 __attribute__((weak)) void diatom_port_touch_core(bool on) { (void)on; }
@@ -1797,15 +1802,23 @@ static void quiet_set(const diatom_msg *m)
 /* The launcher's volume ceiling, on its own ladder: SETLEVEL max= (TortOS
  * plorpos-bn9.20, its Volume Limiter). Every volume SETLEVEL restates it, and
  * one without max= clears it, so an old launcher never leaves one behind. */
-static int g_vol_max = -1, g_vol_max_count;
+static int g_vol_max = -1, g_vol_max_jack = -1, g_vol_max_count;
 
-int diatom_volume_top(int positions)
+static int volume_top(int max, int positions)
 {
 	if (positions < 2) return 0;
-	if (g_vol_max < 0 || g_vol_max_count < 2) return positions - 1;
+	if (max < 0 || g_vol_max_count < 2) return positions - 1;
 	/* The ports' rescale, so a SETLEVEL at the ceiling lands on this rung. */
-	return (g_vol_max * (positions - 1) + (g_vol_max_count - 1) / 2) /
+	return (max * (positions - 1) + (g_vol_max_count - 1) / 2) /
 	       (g_vol_max_count - 1);
+}
+
+int diatom_volume_top(int positions) { return volume_top(g_vol_max, positions); }
+int diatom_volume_top_jack(int positions) { return volume_top(g_vol_max_jack, positions); }
+
+static int level_max(int max, int count)
+{
+	return max < 0 ? -1 : max > count - 1 ? count - 1 : max;
 }
 
 static void level_set(const diatom_msg *m)
@@ -1817,7 +1830,8 @@ static void level_set(const diatom_msg *m)
 
 	/* Before the level, which it may lower: never set above the ceiling. */
 	if (k == DIATOM_LEVEL_VOLUME && m->count > 0) {
-		g_vol_max = m->lmax < 0 ? -1 : m->lmax > m->count - 1 ? m->count - 1 : m->lmax;
+		g_vol_max = level_max(m->lmax, m->count);
+		g_vol_max_jack = level_max(m->lmaxjack, m->count);
 		g_vol_max_count = m->count;
 		if (g_vol_max >= 0 && index > g_vol_max) index = g_vol_max;
 	}
@@ -2318,11 +2332,12 @@ static int run_session_inner(const diatom_session *sn)
 	 * there, and it puts Genesis X, Y and Z on L1, X and R1.
 	 *
 	 * So this is "give me the core's ordinary pad", not a choice between pad
-	 * types, and it is the right call for every core here. A core that wants a
-	 * specific device type needs the controller_type field in diatom_policy,
-	 * which is still unused, and a launcher that knows to ask. Digital-only
-	 * (ADR-0003) removes axes, not device types. */
-	g_core->set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+	 * types, and it is the right call for every core here unless the
+	 * launcher asks for a DualShock, which pcsx_rearmed has as a device type
+	 * and not as a core option (ADR-0050). Set on every RUN: the core is
+	 * resident and the last game's pad must not stay in the port. */
+	g_core->controller_type = sn->dualshock ? DIATOM_PAD_DUALSHOCK : RETRO_DEVICE_JOYPAD;
+	g_core->set_controller_port_device(0, g_core->controller_type);
 
 	/* SRAM first: it is the game's own data and is not optional. A state, if
 	 * the launcher asked for one, is layered on top - and a state that fails
@@ -2573,6 +2588,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * A quarter of the capacity, not the target: a core that pushes in chunks (fake-08: 1600 frames every second frame, into a
 	 * sink that drains in steps of 1024) peaks about 2600 frames above the level the loop samples, and starting at the full
 	 * 2048 put those peaks on the 4096 cap within the first half second on the Flip (measured 2026-11-12). */
+	diatom_port_emu_thread(si.library_name);   /* after the load and the warmup: threads made later inherit it */
 	diatom_audio_prime();
 	t_start = diatom_port_now_us();
 	next_us = (double)t_start;
@@ -3243,6 +3259,7 @@ static int run_session_inner(const diatom_session *sn)
 	if (stop || g_terminate) diatom_proto_send("STOPPING");
 	diatom_env_core_log_flush();
 	log_guard_end();
+	diatom_port_emu_thread(NULL);   /* before the exit saves, whose writer is a new thread */
 
 	if (g_terminate)
 		printf("diatom: terminated by signal; saving\n");
@@ -3485,6 +3502,7 @@ int main(int argc, char **argv)
 	diatom_filter start_filter;
 	long limit = 0;
 	int i, start_mode = -1, console = 0, disc = -1;
+	bool dualshock = false;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--core") && i + 1 < argc) core_path = argv[++i];
@@ -3510,6 +3528,8 @@ int main(int argc, char **argv)
 			console = (int)strtol(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--disc") && i + 1 < argc)
 			disc = (int)strtol(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--pad") && i + 1 < argc)
+			dualshock = !strcmp(argv[++i], "dualshock");
 		else if (!strcmp(argv[i], "--tap-audio") && i + 1 < argc) tap = argv[++i];
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc) sock = argv[++i];
 		else if (!strcmp(argv[i], "--cores") && i + 1 < argc) cores_dir = argv[++i];
@@ -3680,6 +3700,7 @@ int main(int argc, char **argv)
 			sn.cheevos    = m.cheevos[0]    ? m.cheevos    : NULL;
 			sn.console    = m.console;
 			sn.disc       = m.disc;
+			sn.dualshock  = m.dualshock;
 			sn.mode   = start_mode;
 			sn.filter = start_filter;
 			/* The game's own mode from its first frame. Sent after RUN, as
@@ -3746,7 +3767,7 @@ int main(int argc, char **argv)
 			.core = core_path, .rom = rom_path, .shot = shot_path,
 			.state_load = state_load, .older = older, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
-			.cheevos = cheevos_path, .console = console, .disc = disc,
+			.cheevos = cheevos_path, .console = console, .disc = disc, .dualshock = dualshock,
 			.limit = limit, .mode = start_mode, .filter = start_filter,
 			.list_only = list_options,
 		};

@@ -1,9 +1,9 @@
 # 0003. Digital-only input - no analog support
 
-- **Status:** Accepted
+- **Status:** Superseded by 0050
 - **Date:** 2026-08-23
 - **Supersedes:** -
-- **Superseded by:** -
+- **Superseded by:** [ADR-0050](0050-sticks-for-the-cores-that-ask-a-dualshock-by-choice.md)
 
 ## Context
 

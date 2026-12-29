@@ -28,6 +28,7 @@
  *
  * This file does not include libretro.h and must never need to.
  */
+#define _GNU_SOURCE   /* sched_setaffinity */
 #include <SDL.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -38,6 +39,7 @@
 #include <alsa/asoundlib.h>
 #endif
 #include <pthread.h>
+#include <sched.h>
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -501,6 +503,41 @@ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
 void diatom_port_audio_get(char *out, size_t cap)
 {
 	if (out && cap) snprintf(out, cap, "%s", g_audio_dev);
+}
+
+/* The N64 on the GKD's big cores (TortOS plorpos-0spp.76). The scheduler moved arqN64's emulation thread between the
+ * A53s and the A72s, and on an A53 a frame did not fit: Ocarina of Time's title ran 57.9 fps with about 24 resyncs in
+ * 50 s, pinned 59.8 with 2. Only the calling thread moves; the core's and SDL's own already exist and keep every CPU.
+ * The big cores are the ones the kernel rates highest; where all rate the same nothing is pinned. Other cores are not
+ * measured, and the RG DS (four equal cores) and the Rotate are left alone. */
+void diatom_port_emu_thread(const char *core)
+{
+#if !defined(DIATOM_PORT_RGDS) && !defined(DIATOM_PORT_ROTATE)
+	static cpu_set_t was;
+	static bool pinned;
+	cpu_set_t big;
+	long cap, top = 0;
+	int c, n = 0, cpus = 0;
+	char path[64];
+	FILE *f;
+
+	if (pinned) { sched_setaffinity(0, sizeof was, &was); pinned = false; }
+	if (!core || strcmp(core, "arqN64") || sched_getaffinity(0, sizeof was, &was)) return;
+	CPU_ZERO(&big);
+	for (c = 0; c < CPU_SETSIZE; c++) {
+		snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+		if (!(f = fopen(path, "r"))) break;
+		if (fscanf(f, "%ld", &cap) != 1) cap = 0;
+		fclose(f);
+		cpus++;
+		if (cap > top) { top = cap; n = 0; CPU_ZERO(&big); }
+		if (cap == top) { CPU_SET(c, &big); n++; }
+	}
+	if (n && n < cpus) pinned = !sched_setaffinity(0, sizeof big, &big);
+	if (pinned) printf("diatom: %s emulation thread on the %d big cores\n", core, n);
+#else
+	(void)core;
+#endif
 }
 
 bool diatom_port_init(diatom_port_caps *out)
@@ -1787,6 +1824,7 @@ static int             g_vol_want = -1;
 static bool            g_vol_read;          /* a read is asked for */
 static unsigned        g_vol_gen;           /* bumped by invalidate: older reads are stale */
 static int             g_vol_got = -1;      /* the read's level, for g_vol_gen; -1 none yet */
+static int             g_vol_moved = -1;    /* the output's own level, taken instead of a set */
 
 static void run_wait(char *const argv[])
 {
@@ -1798,43 +1836,100 @@ static void run_wait(char *const argv[])
 		waitpid(pid, &st, 0);
 }
 
+/* The default output's object id and its level; -1 if wpctl can't say. */
+static int vol_look(char id[16])
+{
+	char cmd[64];
+	FILE *f = popen("wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null", "r");
+	float v;
+	int lv = -1;
+
+	id[0] = 0;
+	if (!f) return -1;
+	if (fscanf(f, "id %15[0-9]", id) != 1) id[0] = 0;
+	while (fgets(cmd, sizeof cmd, f)) { }   /* to its end: no SIGPIPE */
+	pclose(f);
+	if (!id[0]) return -1;
+	snprintf(cmd, sizeof cmd, "wpctl get-volume %s 2>/dev/null", id);
+	if (!(f = popen(cmd, "r"))) return -1;
+	if (fscanf(f, "Volume: %f", &v) == 1) {
+		lv = (int)(v * GAIN_LEVELS + 0.5f);
+		lv = lv < 0 ? 0 : lv > GAIN_LEVELS ? GAIN_LEVELS : lv;
+	}
+	pclose(f);
+	return lv;
+}
+
+/* A set is for the output g_level is of. When a DAC or headset has come since,
+ * g_level is still the speaker's, and a step from it can be hearing damage
+ * (TortOS plorpos-lxzb.49). So each set looks first, and goes to the output it
+ * looked at. One that is new, for its first second (the launcher gives it a
+ * safe level in that time), or that is not at the level it was left at, is
+ * only ever turned down: a louder set is dropped and the output's own level
+ * taken over. */
+#define VOL_NEW_US 1000000ull
+
 static void *vol_worker(void *arg)
 {
+	char known[16] = "";         /* the output of the last look, */
+	int known_lv = -1;           /* and the level it was at or set to */
+	unsigned known_gen = 0;
+	uint64_t new_until = 0;
 	(void)arg;
 	for (;;) {
-		char pct[16];
-		char *argv[] = { "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", pct, NULL };
-		int want;
+		char id[16], pct[16];
+		char *argv[] = { "wpctl", "set-volume", id, pct, NULL };
+		int want, lv;
+		unsigned gen;
 
 		pthread_mutex_lock(&g_vol_mu);
 		while (g_vol_want < 0 && !g_vol_read) pthread_cond_wait(&g_vol_cv, &g_vol_mu);
 		want = g_vol_want;
 		g_vol_want = -1;
-		if (want < 0) {   /* a read: after any set, so it sees the set */
-			unsigned gen = g_vol_gen;
-			FILE *f;
-			float v;
-			int lv = -1;
+		if (want < 0) g_vol_read = false;   /* a read: after any set, so it sees the set */
+		gen = g_vol_gen;
+		pthread_mutex_unlock(&g_vol_mu);
 
-			g_vol_read = false;
-			pthread_mutex_unlock(&g_vol_mu);
-			f = popen("wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null", "r");
-			if (f) {
-				if (fscanf(f, "Volume: %f", &v) == 1) {
-					lv = (int)(v * GAIN_LEVELS + 0.5f);
-					lv = lv < 0 ? 0 : lv > GAIN_LEVELS ? GAIN_LEVELS : lv;
-				}
-				pclose(f);
-			}
+		lv = vol_look(id);
+		/* A set of ours can take a moment to show. */
+		for (int i = 0; i < 5 && want >= 0 && lv >= 0 && gen == known_gen &&
+		                !strcmp(id, known) && lv != known_lv; i++) {
+			usleep(20000);
+			lv = vol_look(id);
+		}
+		if (id[0] && strcmp(id, known)) {
+			snprintf(known, sizeof known, "%s", id);
+			new_until = diatom_port_now_us() + VOL_NEW_US;
+			known_lv = -1;
+		} else if (gen != known_gen) {
+			/* The launcher had it meanwhile. Its level may be of an output
+			 * that has just gone: louder than this one is dropped too, or
+			 * headphones got a DAC's (TortOS plorpos-lxzb.63). */
+			known_lv = -1;
+		}
+		known_gen = gen;
+
+		if (want < 0) {
+			known_lv = lv;
 			pthread_mutex_lock(&g_vol_mu);
 			if (gen == g_vol_gen) g_vol_got = lv;
 			pthread_mutex_unlock(&g_vol_mu);
 			continue;
 		}
-		pthread_mutex_unlock(&g_vol_mu);
-
+		if (lv < 0) continue;
+		if (want > lv && (lv != known_lv || diatom_port_now_us() < new_until)) {
+			known_lv = lv;
+			pthread_mutex_lock(&g_vol_mu);
+			if (gen == g_vol_gen) {
+				g_vol_moved = lv;
+				g_vol_want = -1;     /* a step from the same old level */
+			}
+			pthread_mutex_unlock(&g_vol_mu);
+			continue;
+		}
 		snprintf(pct, sizeof pct, "%d%%", want * 100 / GAIN_LEVELS);
 		run_wait(argv);
+		known_lv = want;
 	}
 	return NULL;
 }
@@ -1845,9 +1940,14 @@ static void *vol_worker(void *arg)
  * first ~quarter second does nothing). A SETLEVEL meanwhile wins. */
 static void gain_ensure(void)
 {
-	if (g_level >= 0) return;
 	pthread_mutex_lock(&g_vol_mu);
-	if (g_vol_got >= 0) {
+	if (g_vol_moved >= 0) {
+		g_level = g_vol_moved;
+		g_vol_moved = -1;
+	}
+	if (g_level >= 0) {
+		/* known */
+	} else if (g_vol_got >= 0) {
 		g_level = g_vol_got;
 	} else if (!g_vol_read) {
 		g_vol_read = true;
@@ -1859,7 +1959,7 @@ static void gain_ensure(void)
 static void gain_apply(void)
 {
 	pthread_mutex_lock(&g_vol_mu);
-	g_vol_want = g_level;
+	if (g_vol_moved < 0) g_vol_want = g_level;   /* else it stepped from an old level */
 	pthread_cond_signal(&g_vol_cv);
 	pthread_mutex_unlock(&g_vol_mu);
 }
@@ -2074,6 +2174,9 @@ bool diatom_port_level_set(diatom_level_kind kind, int index, int count)
 {
 	switch (kind) {
 	case DIATOM_LEVEL_VOLUME:
+		pthread_mutex_lock(&g_vol_mu);
+		g_vol_moved = -1;
+		pthread_mutex_unlock(&g_vol_mu);
 		g_level = rescale(index, count, GAIN_LEVELS + 1);
 		gain_apply();
 		return true;
@@ -2116,7 +2219,7 @@ void diatom_port_level_invalidate(void)
 #endif
 	pthread_mutex_lock(&g_vol_mu);
 	g_vol_gen++;        /* a read still running is of the launcher's time */
-	g_vol_got = -1;
+	g_vol_got = g_vol_moved = -1;
 	g_vol_read = false;
 	pthread_mutex_unlock(&g_vol_mu);
 

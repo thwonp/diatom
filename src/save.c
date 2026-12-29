@@ -61,7 +61,10 @@ struct state_header {
 	char     magic[8];
 	uint32_t version;
 	uint32_t payload;
-	char     core_name[48];
+	char     core_name[47];
+	/* 1: made with a DualShock in the port (ADR-0050). The name's last byte,
+	 * zero in every older state: the plain pad. */
+	uint8_t  dualshock;
 	/* What the game's .srm held when the state was made (A SAVE NEWER THAN
 	 * THE RESUME POINT). The end of what was a 64-byte name, zeros in every
 	 * older state, so older and newer Diatoms read each other's files. */
@@ -890,6 +893,7 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 	         si.library_name ? si.library_name : "?");
 	snprintf(h.core_version, sizeof h.core_version, "%s",
 	         si.library_version ? si.library_version : "?");
+	h.dualshock = c->controller_type == DIATOM_PAD_DUALSHOCK;
 #if defined(PLATFORM_ANDROID)
 	if (behind) srm_mark_behind(&h);
 	else
@@ -1372,6 +1376,18 @@ static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
  * the core said no. */
 enum { LOAD_NO, LOAD_UNFIT, LOAD_REFUSED, LOAD_OK };
 
+/* A state made with the other pad type: the game in it has already asked what
+ * is in the port and would not ask again. Pull the pad out and put this
+ * game's back, which pcsx_rearmed shows the game as half a second unplugged.
+ * The core does this itself for a load in a running game, but not for one
+ * before the first frame - the resume at launch. */
+static void pad_fit(diatom_core *c, const struct state_header *h)
+{
+	if (!!h->dualshock == (c->controller_type == DIATOM_PAD_DUALSHOCK)) return;
+	c->set_controller_port_device(0, RETRO_DEVICE_NONE);
+	c->set_controller_port_device(0, c->controller_type);
+}
+
 /* *tell: the player should hear that an older version's state did not load. */
 static int state_load_file(diatom_core *c, const char *path, bool *tell)
 {
@@ -1521,7 +1537,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		      si.library_version ? si.library_version : "?", why);
 		if (!ok) *tell = true;
 		free(buf);
-		if (ok) diatom_cheevos_runtime_reset();
+		if (ok) { pad_fit(c, &h); diatom_cheevos_runtime_reset(); }
 		return ok ? LOAD_OK : LOAD_REFUSED;
 	}
 	ok = c->unserialize(buf, h.payload);
@@ -1536,7 +1552,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	 * belongs to a timeline that no longer exists. Leaving it would credit
 	 * progress nobody made, and a call site added later would inherit the
 	 * fix instead of having to remember it. */
-	if (ok) diatom_cheevos_runtime_reset();
+	if (ok) { pad_fit(c, &h); diatom_cheevos_runtime_reset(); }
 	return ok ? LOAD_OK : LOAD_REFUSED;
 }
 

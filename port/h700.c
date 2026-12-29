@@ -34,6 +34,7 @@
 
 #include "diatom_port.h"
 #include "gkd_gl.h"
+#include "outgate.h"
 #include "port_clock.h"
 #include "port_ff.h"     /* the vibration motor (TortOS plorpos-5tm.4) */
 #include "port_signals.h"
@@ -454,14 +455,35 @@ static void gain_jack_poll(void)
 	gain_apply();
 }
 
+static bool g_on_dac;                      /* the sound goes to a USB DAC, not to the jack */
+
+/* With a cable in, no louder than its limit from this write on (TortOS
+ * plorpos-lxzb.56), whatever the launcher's max= is of. A DAC has its own. */
+static void gain_jack_top(void)
+{
+	int in = jack_present(), top = diatom_volume_top_jack(GAIN_LEVELS + 1);
+
+	if (in && !g_on_dac && g_level > top) g_level = top;
+	g_jack_was = in;
+}
+
+/* Before `pcm` is opened. Off a DAC that was pulled the level is still the
+ * DAC's, and the launcher looks 0.1 s later (TortOS plorpos-lxzb.61). */
+static void gain_output(const char *pcm)
+{
+	g_on_dac = pcm && strstr(pcm, "CARD=");
+	if (!g_on_dac && jack_present() && g_level > diatom_volume_top_jack(GAIN_LEVELS + 1)) gain_apply();
+}
+
 static void gain_apply(void)
 {
 	/* Zero and the mute both cut by the register's own mute (raw 0). The
 	 * line-out and speaker switches are BaseOS's asound.conf's, locked on
 	 * while a stream is open, and stay untouched. */
-	long v = (g_level <= 0 || g_muted) ? 0 : level_to_raw(g_level);
+	long v;
 
-	g_jack_was = jack_present();
+	gain_jack_top();
+	v = (g_level <= 0 || g_muted) ? 0 : level_to_raw(g_level);
 	gain_io(&v, 1);
 }
 
@@ -1436,6 +1458,8 @@ static SDL_AudioDeviceID audio_open_id(const char *name)
 	SDL_AudioSpec want, have;
 	SDL_AudioDeviceID id;
 
+	/* Not a DAC or headset without its level (outgate.h, plorpos-lxzb.48). */
+	if (!outgate_ok(name)) { SDL_SetError("its level is not set yet"); return 0; }
 	if (name && *name) setenv("AUDIODEV", name, 1);
 	else               unsetenv("AUDIODEV");
 
@@ -1479,6 +1503,7 @@ static SDL_AudioDeviceID audio_open_id(const char *name)
 static bool audio_open(const char *name)
 {
 	if (g_audio) { SDL_CloseAudioDevice(g_audio); g_audio = 0; }
+	gain_output(name);
 	g_audio = audio_open_id(name);
 	return g_audio != 0;
 }
@@ -1707,6 +1732,7 @@ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
 	}
 	/* Not holding the codec: remembered for the next claim, not opened. */
 	if (!g_audio) {
+		gain_output(want);
 		snprintf(g_audio_dev, sizeof g_audio_dev, "%s", want);
 		diatom_port_audio_get(actual, cap);
 		return true;
