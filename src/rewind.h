@@ -36,7 +36,7 @@
 #define DIATOM_REWIND_MAX_EVERY 60
 bool     diatom_rewind_set_every(int every);
 unsigned diatom_rewind_every(void);
-/* True while the core's state is over the port's rewind cap (no history is kept). */
+/* True while the core has no states, or one over the port's rewind cap (no history is kept). */
 bool diatom_rewind_refused(void);
 
 /* Called once per RUN, before the frame loop starts. Frees any previous
