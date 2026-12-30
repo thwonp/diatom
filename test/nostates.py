@@ -87,5 +87,14 @@ with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
         check("a core with states: not a word", got[-1:] == ["PAUSED"] and not any(l.startswith("STATES") for l in got), got)
     finally: d.close()
 
+    d = Diatom(tmp, STUBCORE_NAME="PICO-8 (native)")
+    try:
+        d.ask(RUN, "RUNNING")
+        got = d.ask("SETREWINDSPEED\tevery=5", "REWINDSPEED")
+        check("native PICO-8 with states: no rewind, asked for or not", got[-1:] == ["REWINDSPEED\tevery=0"], got)
+        d.ask("STOP", "EXIT")
+        check("  and nothing was captured", " 0 captures" in open(d.log).read())
+    finally: d.close()
+
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

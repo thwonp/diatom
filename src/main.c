@@ -1908,12 +1908,20 @@ static void disc_emit(void)
 	                  index, count, open ? "open" : "closed", label);
 }
 
-/* Rewind off for a HW-render core (plorpos-0spp.1.3): every=0, which also
- * makes the hotkey do nothing, as rewind switched off always has. */
-static void rewind_hw_off(void)
+/* Rewind off for a HW-render core (plorpos-0spp.1.3), and for native PICO-8, where a capture stops the game for
+ * 100-150 ms (plorpos-prsg.5): every=0, which also makes the hotkey do nothing, as rewind switched off always has. */
+static void rewind_core_off(void)
 {
+	struct retro_system_info si = {0};
+	const char *why = NULL;
+
+	if (!g_core) return;
+	g_core->get_system_info(&si);
+	if (diatom_env_hw_live()) why = "rewind off: the core holds a hardware context";
+	else if (si.library_name && !strcmp(si.library_name, "PICO-8 (native)")) why = "rewind off: this core's states are slow";
+	if (!why) return;
 	diatom_rewind_set_every(0);
-	diatom_port_log(DIATOM_LOG_INFO, "rewind off: the core holds a hardware context");
+	diatom_port_log(DIATOM_LOG_INFO, why);
 }
 
 /* Answered either way, as SETMAP is, so a refusal cannot leave the launcher
@@ -2054,7 +2062,7 @@ static bool state_plane_msg(const diatom_msg *m)
 		 * SETHOTKEYS is, so a refusal leaves no wrong belief behind. */
 		if (!diatom_rewind_set_every(m->every))
 			diatom_proto_send("ERROR\tcode=bad_rewindspeed\tmsg=%d", m->every);
-		else if (diatom_env_hw_live() && m->every) rewind_hw_off();   /* plorpos-0spp.1.3 */
+		else if (m->every) rewind_core_off();
 		diatom_proto_send("REWINDSPEED\tevery=%u", diatom_rewind_every());
 		return true;
 	case DIATOM_MSG_SETSTYLUSSTICK:
@@ -2351,7 +2359,7 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_rewind_reset(g_core);
 	/* No rewind while a core holds a hardware context (owner, plorpos-0spp.1.3):
 	 * its states run to megabytes and each capture would also stall on the GPU. */
-	if (diatom_env_hw_live()) rewind_hw_off();
+	rewind_core_off();
 	g_ff_speed = 1;
 	g_ff_toggled = false;
 	g_hotkey_ff_speed = DIATOM_HOTKEY_FF_SPEED;
