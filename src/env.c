@@ -608,6 +608,12 @@ static bool env_cb(unsigned cmd, void *data)
 		g_bound->audio_status = data ? ((const struct retro_audio_buffer_status_callback *)data)->callback : NULL;
 		return true;
 
+	/* Kept for the launcher's on-screen keyboard only (ADR-0053). */
+	case MASK(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK):
+		if (!g_bound || !data) return false;
+		g_bound->keyboard = ((const struct retro_keyboard_callback *)data)->callback;
+		return true;
+
 	/* ---- misc ------------------------------------------------------------ */
 	case MASK(RETRO_ENVIRONMENT_GET_LOG_INTERFACE):
 		((struct retro_log_callback *)data)->log = core_log;

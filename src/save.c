@@ -20,6 +20,9 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -166,6 +169,21 @@ static int saving_on(void)
 	}
 	return fd;
 }
+#else
+/* SAVING, to the end of its block: a save is on its way to the card. After a
+ * game on the GPU the socket is closed while its state is still being written
+ * (main.c), so the launcher asks this lock before it starts another (TortOS
+ * plorpos-0spp.60, pdroid-e3k.59). Shared, so holds overlap; the kernel frees
+ * it if the process dies. */
+#define SAVING_LOCK "/tmp/diatom.saving"
+static int saving_on(void)
+{
+	int fd = open(SAVING_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
+	if (fd >= 0) flock(fd, LOCK_SH);
+	return fd;
+}
+#endif
 static void saving_off(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; }
 #define SAVING __attribute__((cleanup(saving_off))) int saving = saving_on()
 
@@ -175,6 +193,7 @@ static int g_saving = -1;
 void diatom_saving_hold(void) { if (g_saving < 0) g_saving = saving_on(); }
 void diatom_saving_release(void) { saving_off(&g_saving); }
 
+#if defined(PLATFORM_ANDROID)
 /* A crash, on its way out: the files other threads are writing first, and no
  * new ones. Only async-signal-safe calls. */
 void diatom_save_crash_wait(void)
@@ -185,8 +204,6 @@ void diatom_save_crash_wait(void)
 	g_crashed = true;
 	for (i = 0; g_writes > 0 && i < 6000; i++) nanosleep(&t, NULL);
 }
-#else
-#define SAVING (void)0
 #endif
 
 /* write, fsync, rename, sync (replace.h has the last two). The rename is what makes it atomic: a power cut
@@ -206,6 +223,7 @@ static bool write_file(const char *path, const void *data, size_t n)
 {
 	char tmp[1088];
 	int  fd, e;
+	uint64_t t0 = now_us(), t1, t2;
 
 	snprintf(tmp, sizeof tmp, "%s.tmp", path);
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -219,6 +237,7 @@ static bool write_file(const char *path, const void *data, size_t n)
 		unlink(tmp);
 		return false;
 	}
+	t1 = now_us();
 	/* A card can say only here that the bytes did not arrive. The others are a
 	 * filesystem that has no fsync, a network share's among them. */
 	while ((e = fsync(fd)) != 0 && errno == EINTR) ;
@@ -229,6 +248,7 @@ static bool write_file(const char *path, const void *data, size_t n)
 		unlink(tmp);
 		return false;
 	}
+	t2 = now_us();
 	if (replace_file_sync(tmp, path) != 0) {
 		logf_(DIATOM_LOG_ERROR, "save: rename %s: %s", path, strerror(errno));
 		unlink(tmp);
@@ -239,13 +259,16 @@ static bool write_file(const char *path, const void *data, size_t n)
 	 * app has ended (pdroid-40n.24). After the sync, which may be what does it. */
 	utimensat(AT_FDCWD, path, NULL, 0);
 #endif
+	if (n >= 1u << 18)   /* a big state, where the time goes */
+		logf_(DIATOM_LOG_INFO, "save: %zu kB: write %u ms, fsync %u, rename and sync %u", n >> 10,
+		      (unsigned)((t1 - t0) / 1000), (unsigned)((t2 - t1) / 1000), (unsigned)((now_us() - t2) / 1000));
 	return true;
 }
 
 static bool write_atomic(const char *path, const void *data, size_t n)
 {
-#if defined(PLATFORM_ANDROID)
 	SAVING;
+#if defined(PLATFORM_ANDROID)
 	bool ok;
 
 	saving_note(saving, 1);
@@ -862,6 +885,15 @@ static bool older_move(const char *path, bool kept, const char *slot)
 	return true;
 }
 
+/* A state's buffers go back to the system, not to the heap: after the first 30 MB state (native PICO-8) glibc has raised
+ * its mmap threshold, and 43 MB stayed with the process for as long as the game ran (measured; plorpos-prsg.5). */
+static void state_mem_back(void)
+{
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
+}
+
 #if defined(PLATFORM_ANDROID)
 /* srm_mark for a game that plays on: the save memory's write has begun and is not
  * waited for, so what is on its way to the card is what counts. */
@@ -889,6 +921,7 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 	struct retro_system_info si;
 	uint8_t *buf;
 	size_t   n;
+	uint64_t t0;
 
 	if (!c->serialize_size || !c->serialize) return NULL;
 
@@ -904,8 +937,9 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 	 * moved 528448 to 462912 within 600 frames of Golden Sun while reporting
 	 * quirks 0x0, having never declared CORE_VARIABLE_SIZE. A cached size that
 	 * later grows makes saving fail silently. */
+	t0 = now_us();
 	n = c->serialize_size();
-	if (!n) { logf_(DIATOM_LOG_ERROR, "state: core reports no state"); return NULL; }
+	if (!n) { logf_(DIATOM_LOG_INFO, "state: this core has none"); return NULL; }
 
 	buf = malloc(sizeof h + n);
 	if (!buf) return NULL;
@@ -933,6 +967,7 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 		return NULL;
 	}
 	*payload = n;
+	if (n >= 1u << 18) logf_(DIATOM_LOG_INFO, "state: the core took %u ms", (unsigned)((now_us() - t0) / 1000));
 	return buf;
 }
 
@@ -940,12 +975,14 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
  * LZ4 fails, the raw state is still a good state. *total is the file's size. */
 static uint8_t *state_pack(uint8_t *buf, size_t n, size_t *total)
 {
+	uint64_t t0 = now_us();
 	struct state_header *h = (struct state_header *)buf;
 	int      bound = n <= LZ4_MAX_INPUT_SIZE ? LZ4_compressBound((int)n) : 0;
 	uint8_t *z = bound ? malloc(sizeof *h + (size_t)bound) : NULL;
 	int      zn = z ? LZ4_compress_default((const char *)buf + sizeof *h,
 	                                       (char *)z + sizeof *h, (int)n, bound) : 0;
 
+	if (n >= 1u << 18) logf_(DIATOM_LOG_INFO, "state: LZ4 took %u ms", (unsigned)((now_us() - t0) / 1000));
 	*total = sizeof *h + n;
 	if (zn <= 0) { free(z); return buf; }
 	h->version = STATE_VERSION;
@@ -966,9 +1003,8 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 /* One deferred write at a time. Anything that reads or replaces a state file
  * calls diatom_state_wait first, so a launch straight after a quit loads the
  * state that quit wrote, never the one before it. */
-static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; } g_lz;
+static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; int saving; } g_lz;
 #if defined(PLATFORM_ANDROID)
-static int       g_lz_saving;     /* its hold, from before the thread runs to the end of the write */
 static bool      g_lz_behind;     /* diatom_state_save_behind's: packed and set aside on the thread too */
 static struct { char path[1088]; void *buf; size_t n; } g_lz_pic;   /* and its picture */
 #endif
@@ -1001,11 +1037,12 @@ static void *lazy_write(void *arg)
 #if defined(PLATFORM_ANDROID)
 	if (g_lz_behind) free(g_lz_pic.buf);
 	g_lz_behind = false;
-	saving_note(g_lz_saving, -1);
-	saving_off(&g_lz_saving);
+	saving_note(g_lz.saving, -1);
 #endif
 	free(g_lz.buf);
 	g_lz.buf = NULL;
+	state_mem_back();
+	saving_off(&g_lz.saving);
 	return NULL;
 }
 
@@ -1027,10 +1064,10 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	g_lz.buf = buf; g_lz.total = total; g_lz.payload = payload;
-#if defined(PLATFORM_ANDROID)
-	g_lz_saving = saving;
+	g_lz.saving = saving;            /* the thread's from here: no gap before it runs */
 	saving = -1;
-	saving_note(g_lz_saving, 1);
+#if defined(PLATFORM_ANDROID)
+	saving_note(g_lz.saving, 1);
 #endif
 	g_lz.aside = kept_aside(path);   /* here, not on the thread: the launcher writes the new picture next */
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) {
@@ -1061,9 +1098,9 @@ bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_
 	g_lz.buf = buf; g_lz.payload = payload;
 	g_lz.aside = false;
 	g_lz_behind = true;
-	g_lz_saving = saving;
+	g_lz.saving = saving;
 	saving = -1;
-	saving_note(g_lz_saving, 1);
+	saving_note(g_lz.saving, 1);
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) g_lz_live = true;
 	else lazy_write(NULL);
 	return true;
@@ -1088,6 +1125,7 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	aside = kept_aside(path);
 	ok = write_file(path, buf, total);
 	free(buf);
+	state_mem_back();
 	if (!ok && aside) kept_undo(path);
 #if defined(PLATFORM_ANDROID)
 	saving_note(saving, -1);
@@ -1203,6 +1241,9 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 	/* 0.7.0 reads 0.6.0's sections, and its state grew with them; one it does
 	 * not read it refuses, and the game is rolled back. */
 	{ "Yabanjin",  CORE_VARSIZE },
+	/* PICO-8's own memory, padded to an upper bound that grows with the cart's. Its core refuses what is not from the
+	 * same program, shim and device, and leaves the running game alone (TortOS plorpos-prsg.5). */
+	{ "PICO-8 (native)", CORE_VARSIZE },
 };
 
 /* States known NOT to carry over, by (core name, the version that wrote them):
@@ -1654,6 +1695,7 @@ static bool state_load(diatom_core *c, const char *path, const char *older)
 	/* Worth keeping, and no worse than what is kept already: a state this core
 	 * reads and only its BIOS rules out is not given up for one it cannot. */
 	keep = r != LOAD_OK && r != LOAD_NO && r >= k;
+	state_mem_back();
 	refused_set(path, keep);
 #if defined(PLATFORM_ANDROID)
 	/* This core's own state waits there, passed over only because the game was

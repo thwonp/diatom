@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-options check-statecompat check-rtc check-mbc2 check-savefail check-outgate check-jacktop check-gkdvol
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2 check-savefail check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -664,6 +664,15 @@ check-lateframes: $(STUB)
 	@python3 test/lateframes.py $(STUB) $(LATE_BIN) $(LATEP_BIN) --locked $(LOCK_BIN)
 .PHONY: check-lateframes
 
+# The lock that tells the launcher a state is on its way, over the exit of a Diatom that starts itself again
+# (TortOS plorpos-0spp.60): one built to do so after every game, on a slowed card. A few seconds.
+RECYCLE_BIN := build/recycle/diatom
+check-recycle: $(STUB)
+	@env -u MAKEFLAGS CFLAGS=-DDIATOM_RECYCLE_ANON_KB=1 $(MAKE) -s PORT=desktop BUILD=build/recycle $(RECYCLE_BIN)
+	@cc -shared -fPIC -O1 -o build/recycle/slowexit.so test/slowexit.c
+	@python3 test/recycle.py $(RECYCLE_BIN) $(STUB) build/recycle/slowexit.so
+.PHONY: check-recycle
+
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -
 # Diatom paces to the core's frame rate, so 300 frames costs five seconds of
 # wall clock and the suite costs about twenty. `check` is what runs before every
@@ -697,6 +706,7 @@ check-proto: $(wildcard $(BIN))
 # core, so it builds it: nothing else in `check` does.
 check-stateplane: $(BIN) $(STUB)
 	@python3 test/stateplane.py
+	@python3 test/nostates.py
 
 # The port's audio contract: falls back, is idempotent, and ALWAYS returns.
 # The last one is the reason this exists - a close that joins a stuck audio

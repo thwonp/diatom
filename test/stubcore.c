@@ -49,6 +49,11 @@
  * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
+ * STUBCORE_NOSTATE=1 has no states, as native PICO-8, and STUBCORE_END=FILE ends the game by itself (SHUTDOWN) while FILE
+ * is there (TortOS plorpos-prsg.3). STUBCORE_RAM=FILE writes FILE as each frame begins.
+ *
+ * STUBCORE_BOX=FILE says what is in FILE, a digit, for its text box, and appends each key to FILE.keys.
+ *
  * STUBCORE_LATE=1 takes "the frontend is late" as DSperate does, until told otherwise, and says at the end how many
  * calls in a row were told so. Every 40th call takes 60 ms, so that a frontend locked to its panel has a frame to catch up.
  *
@@ -61,6 +66,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <math.h>
 #include <time.h>
 
@@ -115,6 +121,26 @@ static bool stub_label(unsigned i, char *s, size_t n)
 	return true;
 }
 
+static void box_key(bool down, unsigned code, uint32_t ch, uint16_t mods)
+{
+	char path[512];
+	FILE *f;
+
+	(void)mods;
+	snprintf(path, sizeof path, "%s.keys", getenv("STUBCORE_BOX"));
+	if (down && (f = fopen(path, "a"))) { fprintf(f, "%u:%u ", code, (unsigned)ch); fclose(f); }
+}
+
+unsigned retro_text_box(void);
+unsigned retro_text_box(void)
+{
+	FILE *f = getenv("STUBCORE_BOX") ? fopen(getenv("STUBCORE_BOX"), "r") : NULL;
+	int c = f ? fgetc(f) : '1';
+
+	if (f) fclose(f);
+	return c == '0' || c == '2' ? (unsigned)(c - '0') : 1;
+}
+
 void retro_set_environment(retro_environment_t cb)
 {
 	bool no_game = true;
@@ -125,6 +151,7 @@ void retro_set_environment(retro_environment_t cb)
 		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
 	}
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
+	if (getenv("STUBCORE_BOX")) cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &(struct retro_keyboard_callback){ box_key });
 	if (cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &ver) && ver >= 1) {
 		static struct retro_disk_control_ext_callback ext = {
 			stub_set_eject, stub_get_eject, stub_get_index, stub_set_index,
@@ -352,9 +379,9 @@ void retro_unload_game(void)
 }
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }
 
-size_t retro_serialize_size(void) { return sizeof frame; }
+size_t retro_serialize_size(void) { return getenv("STUBCORE_NOSTATE") ? 0 : sizeof frame; }
 bool retro_serialize(void *d, size_t n)
-{ if (n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
+{ if (getenv("STUBCORE_NOSTATE") || n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
 bool retro_unserialize(const void *d, size_t n)
 { if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
 
@@ -417,6 +444,12 @@ void retro_run(void)
 
 	late_frame();
 	mic_frame();
+	if (getenv("STUBCORE_RAM")) {
+		FILE *f = fopen(getenv("STUBCORE_RAM"), "w");
+
+		if (f) { fprintf(f, "%u\n", (unsigned)frame); fclose(f); }
+	}
+	if (getenv("STUBCORE_END") && !access(getenv("STUBCORE_END"), F_OK)) env(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
 	/* Die from inside retro_run, on a frame late enough that RUNNING has long
 	 * gone out and the frontend is in its steady loop. Doing it on frame 0
 	 * would land during the warmup and prove less. */

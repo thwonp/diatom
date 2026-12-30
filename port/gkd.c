@@ -30,6 +30,13 @@
  */
 #define _GNU_SOURCE   /* sched_setaffinity */
 #include <SDL.h>
+/* The sysroot's SDL is built without KMSDRM, the GKD's own has it. */
+#ifndef SDL_VIDEO_DRIVER_KMSDRM
+#define SDL_VIDEO_DRIVER_KMSDRM 1
+#endif
+#include <SDL_syswm.h>
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -556,6 +563,7 @@ bool diatom_port_init(diatom_port_caps *out)
 	 * if the caller chose otherwise. */
 	setenv("MALI_WAYLAND_AFBC", "0", 0);
 
+	unsetenv("DIATOM_RECYCLED");   /* from here it says that this process is to be recycled */
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
 		fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
 		return false;
@@ -673,23 +681,57 @@ bool diatom_port_init(diatom_port_caps *out)
 	return true;
 }
 
+/* Whether the panel shows a framebuffer that is not ours: the launcher's.
+ * False under sway, or when it cannot be told. */
+static bool glass_handed_over(void)
+{
+	struct drm_mode_card_res r = { 0 };
+	uint32_t fbs[64], crtcs[8];
+	SDL_SysWMinfo wm;
+	int fd;
+
+	SDL_VERSION(&wm.version);
+	if (!g_window || !SDL_GetWindowWMInfo(g_window, &wm) || wm.subsystem != SDL_SYSWM_KMSDRM) return false;
+	fd = wm.info.kmsdrm.drm_fd;
+	/* The framebuffers it lists are this descriptor's own. */
+	r.fb_id_ptr = (uintptr_t)fbs;     r.count_fbs = 64;
+	r.crtc_id_ptr = (uintptr_t)crtcs; r.count_crtcs = 8;
+	if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &r) != 0 || r.count_fbs > 64 || r.count_crtcs > 8) return false;
+	for (uint32_t i = 0; i < r.count_crtcs; i++) {
+		struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
+
+		if (ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &c) != 0 || !c.fb_id) continue;
+		for (uint32_t k = 0; k < r.count_fbs; k++) if (fbs[k] == c.fb_id) return false;
+		return true;
+	}
+	return false;
+}
+
 void diatom_port_shutdown(void)
 {
+	bool handed = false;
+
+	/* Closing the window makes SDL put back an older picture: BasedOS's boot
+	 * screen showed for 0.3 to 0.9 s, over the shelf (TortOS plorpos-b94k). So
+	 * a recycle (main.c) waits for the launcher's picture and leaves it; exec
+	 * closes what is still open. */
+	if (getenv("DIATOM_RECYCLED"))
+		for (int i = 0; i < 50 && !(handed = glass_handed_over()); i++) SDL_Delay(10);
 	if (g_audio)    SDL_CloseAudioDevice(g_audio);
 #if defined(DIATOM_PORT_ROTATE)
 	mic_release();
 #endif
 	if (g_gl) {
 		gkdgl_shutdown();
-		SDL_GL_DeleteContext(g_gl);
+		if (!handed) SDL_GL_DeleteContext(g_gl);
 	}
-	if (g_window)   SDL_DestroyWindow(g_window);
+	if (g_window && !handed) SDL_DestroyWindow(g_window);
 	if (g_pad_fd >= 0)  close(g_pad_fd);
 	if (g_keys_fd >= 0) close(g_keys_fd);
 #if defined(DIATOM_PORT_RGDS)
 	if (g_home_fd >= 0) close(g_home_fd);
 #endif
-	SDL_Quit();
+	if (!handed) SDL_Quit();
 }
 
 /* The overlay from diatom_port_overlay, uploaded once when it is set: for a

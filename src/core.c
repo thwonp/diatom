@@ -103,6 +103,8 @@ bool diatom_core_open(diatom_core *c, const char *path)
 	BIND(unserialize,                "retro_unserialize");
 	BIND(get_memory_data,            "retro_get_memory_data");
 	BIND(get_memory_size,            "retro_get_memory_size");
+	/* Not worth refusing a core over. */
+	*(void **)&c->text_box    = dlsym(c->handle, "retro_text_box");
 
 	return true;
 }

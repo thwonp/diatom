@@ -133,7 +133,7 @@ static void xor_into(uint8_t *out, const uint8_t *a, const uint8_t *b, size_t n)
 	for (; i < n; i++) out[i] = a[i] ^ b[i];
 }
 
-/* Set when the state is over the port's cap: nothing is captured, so the hotkey must not hold the frame. */
+/* Set when the core has no states or one over the port's cap: nothing is captured, so the hotkey must not hold the frame. */
 static bool g_refused;
 
 /* ---- the ring (g_rmx held) ---- */
@@ -432,6 +432,7 @@ void diatom_rewind_capture(diatom_core *c)
 		n = c->serialize_size();
 		quiet_end(quiet);
 	}
+	g_refused = !n;
 	if (!n || n > (size_t)LZ4_MAX_INPUT_SIZE) return;
 #ifdef DIATOM_REWIND_MAX_STATE_BYTES
 	/* plorpos-f1p.45. Rewind holds six buffers of n bytes plus a scratch of

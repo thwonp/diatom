@@ -6,6 +6,7 @@
  * during the attempt, gone after it, and acted on at the next start when the
  * attempt never returned (a forked child dies inside unserialize). */
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -370,8 +371,21 @@ static void test_foreign(void)
 	unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 }
 #else
+/* The lock the launcher asks while a state is on its way (TortOS plorpos-0spp.60). */
+static bool lock_held(void)
+{
+	int fd = open("/tmp/diatom.saving", O_RDWR), r = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0;
+
+	if (fd >= 0) close(fd);
+	return r;
+}
+static _Atomic int  g_syncs, g_syncs_held;
+static _Atomic bool g_slow;   /* a write does not end while this is set */
 int fsync(int fd)
 {
+	while (g_slow) usleep(1000);
+	g_syncs++;
+	g_syncs_held += lock_held();
 	if (fsync_fails()) return -1;
 	return (int)syscall(SYS_fsync, fd);
 }
@@ -792,6 +806,8 @@ int main(void)
 	fresh(); g_name = "DSperate"; g_ver = "4.6.0-lr.1"; g_accept = false; g_corrupt_on_refuse = true;
 	put_state("DSperate", "3.3.0-lr.1", SZ, 0x25);
 	CHECK(!diatom_state_load(&g_core, g_state) && mem_is(0x11) && g_proto[0], "DSperate refusal: rolled back, notice");
+	fresh(); g_name = "PICO-8 (native)"; g_ver = "0.2"; g_want = SZ - 64; put_state(g_name, "0.1", SZ - 64, 0x26);
+	CHECK(diatom_state_load(&g_core, g_state) && g_unserializes == 1, "native PICO-8, a state of another size: the core is asked");
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x22); g_name = "PokeDaisy";
 	CHECK(diatom_state_load(&g_core, g_state) && !g_marker_seen, "same version still the plain path");
 
@@ -934,6 +950,21 @@ int main(void)
 	/* 8. a state saved by the new core afterwards is an ordinary state. */
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x88);
 	CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x88), "round trip");
+
+#if !defined(PLATFORM_ANDROID)   /* there: test_saving */
+	/* 8a. the lock is held while a state is written, on the thread too, and free after it. */
+	fresh(); g_syncs = g_syncs_held = 0;
+	diatom_state_save(&g_core, g_state);
+	for (int i = 0; i < 20; i++) {   /* from the return on, whether the thread has run or not */
+		g_slow = true;
+		diatom_state_save_lazy(&g_core, g_state);
+		CHECK(lock_held(), "saving lock held as the lazy save returns");
+		g_slow = false;
+		diatom_state_wait();
+	}
+	CHECK(g_syncs >= 2 && g_syncs_held == g_syncs, "saving lock held in %d of %d writes", g_syncs_held, g_syncs);
+	CHECK(!lock_held(), "and free afterwards");
+#endif
 
 	/* 8b. a refused state is kept beside the next save, and comes back. */
 	test_kept();

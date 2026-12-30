@@ -1748,3 +1748,4 @@ operation never occurs.
       twice. A third target arrives with the Miniloong port, which is [NOT
       PLANNED] (§4).
 
+- [x] **[OPEN]** Typing into a core's text box → **[ADR-0053](decisions/0053-a-core-says-its-text-box-is-open-the-launcher-types.md)**

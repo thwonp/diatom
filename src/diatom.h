@@ -59,6 +59,7 @@ typedef struct {
 	 * the core registers it in retro_init and the host calls it before every
 	 * frame with whether the frame is likely to run late. NULL = not asked. */
 	retro_audio_buffer_status_callback_t audio_status;
+	retro_keyboard_event_t keyboard;   /* where TYPE goes; NULL: the core takes no keys (ADR-0053) */
 	int           disk_close_in;   /* frames until the tray closes; 0 = shut */
 	uint64_t      disk_closed_us;  /* when the tray last closed; see settle */
 
@@ -82,6 +83,7 @@ typedef struct {
 	bool   (*unserialize)(const void *, size_t);
 	void  *(*get_memory_data)(unsigned);
 	size_t (*get_memory_size)(unsigned);
+	unsigned (*text_box)(void);                        /* NULL if absent. Not libretro's, native PICO-8's: 0 cannot say, 1 closed, 2 open */
 } diatom_core;
 
 /* zip.c - launcher libraries arrive zipped, one ROM per archive */
@@ -273,6 +275,7 @@ typedef enum {
 	 * game. Query / write like the rest of the plane. */
 	DIATOM_MSG_DISC,       /* report the inserted image: `index`, `count` */
 	DIATOM_MSG_SETDISC,    /* swap to image `index` (0-based) */
+	DIATOM_MSG_TYPE,       /* `text` to the core's keyboard, then `end`: return | escape */
 	/* The launcher went away - or was displaced by a newer one, ADR-0033,
 	 * which means the same thing. The game keeps running. */
 	DIATOM_MSG_HANGUP
@@ -304,6 +307,7 @@ typedef struct {
 	char path[1024];       /* SAVE / LOAD / SETCHEEVOS */
 	char key[80];          /* SETOPT */
 	char value[128];       /* SETOPT */
+	char end[8];           /* TYPE, with its text in `value` */
 	char map[512];         /* SETMAP */
 	char lkind[32];        /* SETLEVEL: volume | brightness */
 	/* SETLEVEL, volume only (TortOS plorpos-bn9.20): the highest `index` the
@@ -400,10 +404,10 @@ bool diatom_state_save(diatom_core *c, const char *path);
  * Everything that touches a state file waits for it first (plorpos-2wl.12). */
 bool diatom_state_save_lazy(diatom_core *c, const char *path);
 void diatom_state_wait(void);
-#if defined(PLATFORM_ANDROID)
 /* The launcher's "still saving" lock (save.c), over the EXIT and a socket about to close. */
 void diatom_saving_hold(void);
 void diatom_saving_release(void);
+#if defined(PLATFORM_ANDROID)
 /* Serialised now, everything else behind, its picture too: for a game that is not to stop for it. */
 bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_t pic_n, const char *pic_path);
 bool diatom_save_writing(void);      /* a save or a state is being written */

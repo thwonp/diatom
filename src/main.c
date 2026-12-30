@@ -1297,7 +1297,34 @@ static void focus_save(const diatom_session *sn)
 }
 #endif
 
-static bool menu_pause(const diatom_session *sn, bool switcher)
+/* The core's text box (ADR-0053): opened, and the launcher not told yet. */
+static bool g_box_told;
+
+static bool text_box_opened(void)
+{
+	if (g_core->text_box && g_core->text_box() == 2) return !g_box_told && diatom_proto_connected();
+	g_box_told = false;
+	return false;
+}
+
+static void press_key(unsigned code, uint32_t ch)
+{
+	g_core->keyboard(true, code, ch, 0);
+	g_core->keyboard(false, code, ch, 0);
+}
+
+/* TYPE. Escape only closes a box that is open: anywhere else it is a key the player never pressed. */
+static void type_text(const diatom_msg *m)
+{
+	if (!g_core || !g_core->game_loaded || !g_core->keyboard) return;
+	for (const char *p = m->value; *p; p++)
+		if (*p >= ' ' && *p <= '~') press_key(*p >= 'A' && *p <= 'Z' ? (unsigned)*p + 32 : (unsigned)*p, (uint32_t)*p);
+	if (!strcmp(m->end, "return")) press_key(RETROK_RETURN, '\r');
+	else if (!strcmp(m->end, "escape") && g_core->text_box && g_core->text_box() == 2) press_key(RETROK_ESCAPE, 27);
+}
+
+/* why: "", or the PAUSED's for= - "switcher", "text". */
+static bool menu_pause(const diatom_session *sn, const char *why)
 {
 	/* The pause preview goes out BEFORE PAUSED, so by the time the launcher
 	 * hears it owns the display, the frame it will dim and draw its menu over
@@ -1326,6 +1353,10 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 	 * (plorpos-gkd.88, ADR-0016; plorpos-2wl.12). */
 	diatom_save_kick();
 
+	/* A core without states: said here and not at load, since a core may know its size only once it has run. */
+	if (!g_core->serialize_size()) diatom_proto_send("STATES\ton=0");
+	if (g_core->text_box && !g_core->text_box()) diatom_proto_send("TEXTBOX\ton=0");
+
 	/* Symmetrical with RUNNING: the launcher may draw from here. A Menu
 	 * hold says so, and the launcher opens its game switcher instead of
 	 * the menu (TortOS plorpos-gl5.3). */
@@ -1336,7 +1367,7 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 		background_save(sn);
 	} else
 #endif
-	diatom_proto_send(switcher ? "PAUSED\tfor=switcher" : "PAUSED");
+	diatom_proto_send(*why ? "PAUSED\tfor=%s" : "PAUSED", why);
 
 	/* NOT for(;;). A paused Diatom blocks here on a socket with no timeout,
 	 * and this loop used to ignore g_terminate entirely - so SIGTERM set the
@@ -1983,12 +2014,20 @@ static void disc_emit(void)
 	                  index, count, open ? "open" : "closed", label);
 }
 
-/* Rewind off for a HW-render core (plorpos-0spp.1.3): every=0, which also
- * makes the hotkey do nothing, as rewind switched off always has. */
-static void rewind_hw_off(void)
+/* Rewind off for a HW-render core (plorpos-0spp.1.3), and for native PICO-8, where a capture stops the game for
+ * 100-150 ms (plorpos-prsg.5): every=0, which also makes the hotkey do nothing, as rewind switched off always has. */
+static void rewind_core_off(void)
 {
+	struct retro_system_info si = {0};
+	const char *why = NULL;
+
+	if (!g_core) return;
+	g_core->get_system_info(&si);
+	if (diatom_env_hw_live()) why = "rewind off: the core holds a hardware context";
+	else if (si.library_name && !strcmp(si.library_name, "PICO-8 (native)")) why = "rewind off: this core's states are slow";
+	if (!why) return;
 	diatom_rewind_set_every(0);
-	diatom_port_log(DIATOM_LOG_INFO, "rewind off: the core holds a hardware context");
+	diatom_port_log(DIATOM_LOG_INFO, why);
 }
 
 /* Answered either way, as SETMAP is, so a refusal cannot leave the launcher
@@ -2015,6 +2054,7 @@ static void disc_set(const diatom_msg *m)
 static bool state_plane_msg(const diatom_msg *m)
 {
 	switch (m->kind) {
+	case DIATOM_MSG_TYPE:   type_text(m);               return true;
 	case DIATOM_MSG_INPUTS: diatom_input_emit_labels(); return true;
 	case DIATOM_MSG_MAP:    diatom_input_emit_map();    return true;
 	case DIATOM_MSG_SETMAP:
@@ -2119,7 +2159,7 @@ static bool state_plane_msg(const diatom_msg *m)
 		 * SETHOTKEYS is, so a refusal leaves no wrong belief behind. */
 		if (!diatom_rewind_set_every(m->every))
 			diatom_proto_send("ERROR\tcode=bad_rewindspeed\tmsg=%d", m->every);
-		else if (diatom_env_hw_live() && m->every) rewind_hw_off();   /* plorpos-0spp.1.3 */
+		else if (m->every) rewind_core_off();
 		diatom_proto_send("REWINDSPEED\tevery=%u", diatom_rewind_every());
 		return true;
 	case DIATOM_MSG_SETSTYLUSSTICK:
@@ -2428,7 +2468,7 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_rewind_reset(g_core);
 	/* No rewind while a core holds a hardware context (owner, plorpos-0spp.1.3):
 	 * its states run to megabytes and each capture would also stall on the GPU. */
-	if (diatom_env_hw_live()) rewind_hw_off();
+	rewind_core_off();
 	g_ff_speed = 1;
 	g_ff_toggled = false;
 	g_hotkey_ff_speed = DIATOM_HOTKEY_FF_SPEED;
@@ -2984,10 +3024,10 @@ static int run_session_inner(const diatom_session *sn)
 		/* Told to STOP in the frame before: the launcher waits for the EXIT, not for a tap read late. */
 		if (stop) menu_now = switcher_now = g_backgrounded = g_pause_requested = false;
 #endif
-		if (menu_now || switcher_now || take_pause_request()) {
-#if defined(PLATFORM_ANDROID)
-			g_pause_requested = false;   /* a tap and a request at once are one pause */
-#endif
+		/* The box after the others: it is still open when they are done. */
+		const bool menu_wanted = take_pause_request() || menu_now || switcher_now, text_now = !stop && !menu_wanted && text_box_opened();
+
+		if (menu_wanted || text_now) {
 			if (!diatom_proto_active()) {
 				if (!g_host_menu) stop = true;
 			} else {
@@ -2995,7 +3035,8 @@ static int run_session_inner(const diatom_session *sn)
 				bool resumed;
 
 				diatom_env_rumble_hold(true);   /* no buzz under the menu */
-				resumed = menu_pause(sn, switcher_now && !menu_now);
+				if (text_now) g_box_told = true;
+				resumed = menu_pause(sn, text_now ? "text" : switcher_now && !menu_now ? "switcher" : "");
 				if (resumed) diatom_env_rumble_hold(false);
 
 				/* The summary line divides frames by wall clock, and an open
@@ -3274,8 +3315,10 @@ static int run_session_inner(const diatom_session *sn)
 	} else
 #endif
 	if (sn->state_exit) {
-		if (g_stop_lazy && !g_terminate) diatom_state_save_lazy(g_core, sn->state_exit);
-		else diatom_state_save(g_core, sn->state_exit);
+		/* None written: the picture announced below is not the one of the state on the card, if there is one. */
+		if (!(g_stop_lazy && !g_terminate ? diatom_state_save_lazy(g_core, sn->state_exit)
+		                                  : diatom_state_save(g_core, sn->state_exit)))
+			diatom_proto_send("STATES\ton=0");
 	}
 	diatom_rewind_stats(&rw_stat);   /* for the summary, before the ring goes */
 	diatom_rewind_shutdown();
@@ -3407,9 +3450,7 @@ static int run_session_inner(const diatom_session *sn)
 		       g_terminate ? ", terminated by signal on the way" : "");
 		g_stop_us = 0;
 	}
-#if defined(PLATFORM_ANDROID)
 	diatom_saving_hold();
-#endif
 	diatom_proto_send("EXIT\treason=user");
 	return 0;
 }
@@ -3743,11 +3784,9 @@ int main(int argc, char **argv)
 				}
 			}
 #endif
-#if defined(PLATFORM_ANDROID)
 			/* Leaving: the launcher waits until the socket is gone, or it
 			 * would send the next game into it. */
 			if (!g_recycle && !g_terminate && !g_quit_requested) diatom_saving_release();
-#endif
 		}
 		/* A resident that leaves says why: between games the launcher only
 		 * sees the socket close (plorpos-44vk). */
@@ -3755,9 +3794,7 @@ int main(int argc, char **argv)
 		else if (g_quit_requested) printf("diatom: resident leaving on QUIT\n");
 		fflush(stdout);
 		diatom_proto_close();
-#if defined(PLATFORM_ANDROID)
 		diatom_saving_release();
-#endif
 	} else {
 		/* Named, not positional. A positional list mis-assigns silently the
 		 * moment a field is added in the middle, and this one has grown
@@ -3775,6 +3812,9 @@ int main(int argc, char **argv)
 	}
 	diatom_state_wait();   /* a deferred exit state is on the card before we go */
 	diatom_audio_tap_close();
+	/* The launcher's shelf is on glass: the port must leave it be, closing
+	 * and starting again (TortOS plorpos-0spp.1.9). */
+	if (g_recycle) setenv("DIATOM_RECYCLED", "1", 1);
 	diatom_port_shutdown();
 	free(g_frame);
 #if defined(PLATFORM_ANDROID)
@@ -3782,7 +3822,7 @@ int main(int argc, char **argv)
 	 * for a fresh process (pd_diatom.h, `ended`). */
 	return g_recycle || g_terminate ? 6 : 0;
 #endif
-	if (g_recycle) {
+	if (g_recycle && !g_terminate) {   /* told to end while it saved: no new one */
 		/* The resolved path, not /proc/self/exe: exec'd through that link the
 		 * process is named "exe", and `pidof diatom` (launch.sh) loses it. */
 		char exe[1024];
@@ -3790,9 +3830,6 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
-			/* The launcher's shelf is on glass: the port must leave it be
-			 * (TortOS plorpos-0spp.1.9). */
-			setenv("DIATOM_RECYCLED", "1", 1);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));
