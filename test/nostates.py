@@ -61,7 +61,9 @@ with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
             d.ask("RESUME", "RUNNING")
         got = d.ask("STOP", "EXIT")
         check("STOP ends it", got[-1:] == ["EXIT\treason=user"], got)
-        check("and writes no state", not os.path.exists(st))
+        log = open(d.log).read()
+        check("and writes no state, which is no error", not os.path.exists(st) and "state: this core has none" in log
+              and "no state" not in log, log[-2000:])
         d.ask(RUN, "RUNNING"); d.ask("SETSPEED\tspeed=4", "SPEED"); time.sleep(1.5); d.ask("STOP", "EXIT")
         check("fast-forward works", fps(d.log) > 120, fps(d.log))
         d.ask(f"{RUN}\texit_state={st}", "RUNNING"); time.sleep(0.3)
