@@ -646,6 +646,7 @@ check-proto: $(wildcard $(BIN))
 check-stateplane: $(BIN) $(STUB)
 	@python3 test/stateplane.py
 	@python3 test/progress.py
+	@python3 test/nostates.py
 
 # Cheat codes: what reaches the core, when, and that nothing does with none on.
 check-cheats: $(BIN) $(STUB) $(BUILD)/pokes-test

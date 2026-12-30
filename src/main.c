@@ -1284,6 +1284,9 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 	 * (plorpos-gkd.88, ADR-0016; plorpos-2wl.12). */
 	diatom_save_kick();
 
+	/* A core without states: said here and not at load, since a core may know its size only once it has run. */
+	if (!g_core->serialize_size()) diatom_proto_send("STATES\ton=0");
+
 	/* Symmetrical with RUNNING: the launcher may draw from here. A Menu
 	 * hold says so, and the launcher opens its game switcher instead of
 	 * the menu (TortOS plorpos-gl5.3). */

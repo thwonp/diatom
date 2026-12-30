@@ -51,6 +51,9 @@
  * STUBCORE_PROGRESS=MS says its progress (SET_MESSAGE_EXT) for the first 20 calls of a game, MS each and no picture or
  * sound, as arqN64 does while it makes a game's shaders (TortOS plorpos-0spp.72).
  *
+ * STUBCORE_NOSTATE=1 has no states, as native PICO-8, and STUBCORE_END=FILE ends the game by itself (SHUTDOWN) while FILE
+ * is there (TortOS plorpos-prsg.3).
+ *
  * STUBCORE_CHEATLOG=FILE appends each cheat call, load, reset and unload to FILE.
  *
  * STUBCORE_RAM=FILE writes sysram[16..31] to FILE as each frame begins, and has a
@@ -400,9 +403,9 @@ static void psp_read(void)
 }
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }
 
-size_t retro_serialize_size(void) { return sizeof frame; }
+size_t retro_serialize_size(void) { return getenv("STUBCORE_NOSTATE") ? 0 : sizeof frame; }
 bool retro_serialize(void *d, size_t n)
-{ if (n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
+{ if (getenv("STUBCORE_NOSTATE") || n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
 bool retro_unserialize(const void *d, size_t n)
 { cheat_log("LOAD\n"); ram_old(); if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
 
@@ -482,6 +485,7 @@ void retro_run(void)
 	if (progress_step()) return;
 	mic_frame();
 	ram_dump();
+	if (getenv("STUBCORE_END") && !access(getenv("STUBCORE_END"), F_OK)) env(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
 	if (getenv("STUBCORE_PSP")) {
 		bool updated = false;
 
