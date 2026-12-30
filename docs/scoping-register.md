@@ -1748,6 +1748,7 @@ operation never occurs.
 - [x] **[OPEN]** Cheat codes → **[ADR-0050](decisions/0050-cheat-codes-are-a-file-the-launcher-writes.md)**
       *(Accepted)*. The launcher reads the `.cht`, keeps what is on and knows
       what each core reads; Diatom hands the strings over and takes them back.
+- [x] **[OPEN]** Typing into a core's text box → **[ADR-0053](decisions/0053-a-core-says-its-text-box-is-open-the-launcher-types.md)**
 - [x] **[OPEN]** Cheats for cores that take no codes → **[ADR-0051](decisions/0051-cheats-that-write-memory.md)**
       *(Accepted)*. Lines of the same file that Diatom writes into the game's
       memory itself.
