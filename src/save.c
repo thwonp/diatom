@@ -165,6 +165,7 @@ static bool write_atomic(const char *path, const void *data, size_t n)
 	SAVING;
 	char tmp[1088];
 	int  fd;
+	uint64_t t0 = now_us(), t1, t2;
 
 	snprintf(tmp, sizeof tmp, "%s.tmp", path);
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -178,13 +179,18 @@ static bool write_atomic(const char *path, const void *data, size_t n)
 		unlink(tmp);
 		return false;
 	}
+	t1 = now_us();
 	fsync(fd);
 	close(fd);
+	t2 = now_us();
 	if (replace_file_sync(tmp, path) != 0) {
 		logf_(DIATOM_LOG_ERROR, "save: rename %s: %s", path, strerror(errno));
 		unlink(tmp);
 		return false;
 	}
+	if (n >= 1u << 18)   /* a big state, where the time goes */
+		logf_(DIATOM_LOG_INFO, "save: %zu kB: write %u ms, fsync %u, rename and sync %u", n >> 10,
+		      (unsigned)((t1 - t0) / 1000), (unsigned)((t2 - t1) / 1000), (unsigned)((now_us() - t2) / 1000));
 	return true;
 }
 
@@ -833,6 +839,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	struct retro_system_info si;
 	uint8_t *buf;
 	size_t   n;
+	uint64_t t0 = now_us(), t1;
 
 	if (!c->serialize_size || !c->serialize) return NULL;
 
@@ -871,6 +878,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 		return NULL;
 	}
 	*payload = n;
+	t1 = now_us();
 
 	/* Compressed into a second buffer: if that cannot be had, or LZ4 fails,
 	 * the raw state is still a good state. */
@@ -890,6 +898,9 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	}
 	memcpy(buf, &h, sizeof h);
 	*total = sizeof h + n;
+	if (n >= 1u << 18)
+		logf_(DIATOM_LOG_INFO, "state: the core took %u ms, LZ4 %u", (unsigned)((t1 - t0) / 1000),
+		      (unsigned)((now_us() - t1) / 1000));
 	return buf;
 }
 
