@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """A core without save states, against the stub core (TortOS plorpos-prsg.3): native PICO-8 is one.
 
-STATES on=0 goes out before each PAUSED, a save answers an error at once, the exit does not wait for one, fast-forward works, and a core that ends by itself is an ordinary EXIT.
+STATES on=0 goes out before each PAUSED, a save answers an error at once, the exit does not wait for one, a rewind does
+not hold the picture, fast-forward works, and a core that ends by itself is an ordinary EXIT.
 
     python3 test/nostates.py
 """
@@ -59,6 +60,10 @@ with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
             got = d.ask(f"SAVE\tpath={st}", "ERROR")
             check("a save answers an error at once", got[-1:] == [f"ERROR\tcode=save_failed\tmsg={st}"], got)
             d.ask("RESUME", "RUNNING")
+        d.ask("SETREWIND\ton=1", "REWIND"); time.sleep(0.5)
+        t0 = os.stat(ram).st_mtime_ns; time.sleep(0.5)
+        check("the game goes on while rewind is held", os.stat(ram).st_mtime_ns > t0)
+        d.ask("SETREWIND\ton=0", "REWIND")
         got = d.ask("STOP", "EXIT")
         check("STOP ends it", got[-1:] == ["EXIT\treason=user"], got)
         log = open(d.log).read()
