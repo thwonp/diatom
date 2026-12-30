@@ -783,7 +783,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 	 * quirks 0x0, having never declared CORE_VARIABLE_SIZE. A cached size that
 	 * later grows makes saving fail silently. */
 	n = c->serialize_size();
-	if (!n) { logf_(DIATOM_LOG_ERROR, "state: core reports no state"); return NULL; }
+	if (!n) { logf_(DIATOM_LOG_INFO, "state: this core has none"); return NULL; }
 
 	buf = malloc(sizeof h + n);
 	if (!buf) return NULL;
