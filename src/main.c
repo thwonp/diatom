@@ -1254,6 +1254,11 @@ static uint64_t g_saved_us;   /* the start, or the last save made because the ap
  * the next launcher's STOP, above all - could only be the same or worse. */
 static void background_save(const diatom_session *sn)
 {
+	/* A core without states (native PICO-8): the game's own save is all there is. */
+	if (!g_core->serialize_size()) {
+		if (!g_exit_saved) g_exit_saved = diatom_save_now();
+		return;
+	}
 	if (!g_exit_saved) {
 		diatom_save_now();
 		if (!sn->state_exit || !diatom_state_save(g_core, sn->state_exit)) return;

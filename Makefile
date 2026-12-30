@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2 check-savefail check-outgate check-jacktop check-gkdvol
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-rewind check-stylus check-dpadstick check-padfold check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-appleft check-options check-statecompat check-rtc check-mbc2 check-savefail check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -672,6 +672,15 @@ check-recycle: $(STUB)
 	@cc -shared -fPIC -O1 -o build/recycle/slowexit.so test/slowexit.c
 	@python3 test/recycle.py $(RECYCLE_BIN) $(STUB) build/recycle/slowexit.so
 .PHONY: check-recycle
+
+# What Android's Diatom saves when the app is left, for a core with states and one without (pdroid-0v3.4): the stub core
+# in the desktop port built as Android's, silent and headless.
+APP_BIN := build/androidlike/diatom
+check-appleft: $(STUB)
+	@env -u MAKEFLAGS CFLAGS="-DPLATFORM_ANDROID -Iport" $(MAKE) -s PORT=desktop BUILD=build/androidlike \
+	   PORT_EXTRA_desktop=test/androidport.c $(APP_BIN)
+	@python3 test/appleft.py $(STUB) $(APP_BIN)
+.PHONY: check-appleft
 
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -
 # Diatom paces to the core's frame rate, so 300 frames costs five seconds of

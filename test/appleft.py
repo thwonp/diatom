@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: MIT
+"""What Android's Diatom writes when the app is left (background_save, focus_save), against the stub core.
+
+A core with states: the game's own save and one exit state, and SAVED. A core without (native PICO-8): the game's own save,
+once, with no SAVED and no try at a state, whether the launcher named an exit state or not (pdroid-0v3.4).
+
+    python3 test/appleft.py STUBCORE DIATOM
+"""
+import os, socket, subprocess, sys, tempfile, time
+
+STUB, BIN = map(os.path.abspath, sys.argv[1:3])
+fails = []
+
+def check(name, ok, detail=""):
+    print(("  ok    " if ok else "  FAIL  ") + name + (f"   {detail}" if not ok else ""))
+    if not ok: fails.append(name)
+
+class Diatom:
+    def __init__(self, tmp, **env):
+        self.tmp, path = tmp, f"{tmp}/sock"
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy", TMPDIR=tmp,
+                   STUBCORE_SRAM="1", APP_UNFOCUSED=f"{tmp}/unfocused", APP_BACKGROUND=f"{tmp}/background", **env)
+        with open(f"{tmp}/log", "w") as f:
+            self.p = subprocess.Popen([BIN, "--socket", path, "--save", tmp], env=env, stdout=f, stderr=f)
+        for _ in range(100):
+            if os.path.exists(path): break
+            time.sleep(0.05)
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.s.connect(path); self.buf = b""
+    def ask(self, m, want, secs=10):
+        """Sends m; the lines up to the first that starts with `want`, or all that came in `secs`."""
+        if m: self.s.sendall((m + "\n").encode())
+        got, end = [], time.time() + secs
+        while time.time() < end:
+            while b"\n" in self.buf:
+                l, self.buf = self.buf.split(b"\n", 1)
+                got.append(l.decode())
+                if got[-1].startswith(want): return got
+            self.s.settimeout(max(0.01, end - time.time()))
+            try: d = self.s.recv(65536)
+            except socket.timeout: break
+            if not d: break
+            self.buf += d
+        return got
+    def file(self, name, there):
+        if there: open(f"{self.tmp}/{name}", "w").close()
+        else: os.unlink(f"{self.tmp}/{name}")
+    def log(self): return open(f"{self.tmp}/log").read()
+    def close(self): self.s.close(); self.p.kill(); self.p.wait()
+
+def battery(tmp):
+    """The .srm's first byte, which the stub's game moves on at its frame 30; None: no file."""
+    f = [n for n in os.listdir(tmp) if n.endswith(".srm")]
+    return open(f"{tmp}/{f[0]}", "rb").read(1)[0] if f else None
+
+def run(title, states, named):
+    print(title)
+    with tempfile.TemporaryDirectory(prefix="diatom-appleft-") as tmp:
+        st, rom = f"{tmp}/game.state", f"{tmp}/game.bin"
+        open(rom, "w").write("x")
+        d = Diatom(tmp, **({} if states else {"STUBCORE_NOSTATE": "1"}))
+        saved = [f"SAVED\tpath={st}"] if states else []
+        try:
+            d.ask(f"RUN\tcore={STUB}\trom={rom}" + (f"\texit_state={st}" if named else ""), "RUNNING")
+            time.sleep(1)
+            check("nothing is on the card yet", battery(tmp) is None)
+            d.file("background", True)
+            got = d.ask(None, "PAUSED") + d.ask("FLUSH", "FLUSHED")
+            check("to the background: it pauses" + (" and says SAVED" if states else ", no SAVED"),
+                  [l for l in got if l.startswith(("PAUSED", "SAVED", "ERROR"))] == ["PAUSED\tfor=background"] + saved, got)
+            check("the game's own save is written", battery(tmp) == 1, battery(tmp))
+            check("a state is" + ("" if states else " not"), os.path.exists(st) == states)
+            d.file("unfocused", True)
+            for _ in range(3): got = d.ask("FLUSH", "FLUSHED")
+            check("woken again without the focus: nothing more to save", got == ["FLUSHED"], got)
+            d.file("unfocused", False)
+            check("it goes on", d.ask("RESUME", "RUNNING")[-1:] == ["RUNNING"])
+            time.sleep(5.2)                                 # focus_save's FOCUS_SAVE_US since the last one
+            d.file("unfocused", True); time.sleep(0.3)      # the game plays on
+            check("the focus lost while playing: " + ("saved behind it" if states else "no state"),
+                  ("focus lost, saving behind the game" in d.log()) == states)
+            got = d.ask("PAUSE", "PAUSED") + d.ask("FLUSH", "FLUSHED")
+            check("a pause without the focus" + (" saves again" if states else ": no SAVED"),
+                  [l for l in got if l.startswith("SAVED")] == saved, got)
+            check("and it ends", d.ask("STOP", "EXIT")[-1:] == ["EXIT\treason=user"])
+            n = d.log().count("state: core reports no state") + d.log().count("state: this core has none")
+            check("no error about states", n == (1 if named and not states else 0), n)   # focus_save's one, if told a path
+        finally: d.close()
+
+run("a core with states", True, True)
+run("a core without, as the launcher starts it", False, False)
+run("a core without, an exit state named", False, True)
+print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
+sys.exit(1 if fails else 0)
