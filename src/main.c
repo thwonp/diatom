@@ -3521,6 +3521,9 @@ int main(int argc, char **argv)
 	}
 	diatom_state_wait();   /* a deferred exit state is on the card before we go */
 	diatom_audio_tap_close();
+	/* The launcher's shelf is on glass: the port must leave it be, closing
+	 * and starting again (TortOS plorpos-0spp.1.9). */
+	if (g_recycle) setenv("DIATOM_RECYCLED", "1", 1);
 	diatom_port_shutdown();
 	free(g_frame);
 	if (g_recycle) {
@@ -3531,9 +3534,6 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
-			/* The launcher's shelf is on glass: the port must leave it be
-			 * (TortOS plorpos-0spp.1.9). */
-			setenv("DIATOM_RECYCLED", "1", 1);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));
