@@ -687,6 +687,7 @@ check-proto: $(wildcard $(BIN))
 # core, so it builds it: nothing else in `check` does.
 check-stateplane: $(BIN) $(STUB)
 	@python3 test/stateplane.py
+	@python3 test/nostates.py
 
 # The port's audio contract: falls back, is idempotent, and ALWAYS returns.
 # The last one is the reason this exists - a close that joins a stuck audio

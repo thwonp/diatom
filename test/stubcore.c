@@ -49,6 +49,9 @@
  * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
+ * STUBCORE_NOSTATE=1 has no states, as native PICO-8, and STUBCORE_END=FILE ends the game by itself (SHUTDOWN) while FILE
+ * is there (TortOS plorpos-prsg.3). STUBCORE_RAM=FILE writes FILE as each frame begins.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -58,6 +61,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <math.h>
 #include <time.h>
 
@@ -328,9 +332,9 @@ void retro_unload_game(void)
 }
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }
 
-size_t retro_serialize_size(void) { return sizeof frame; }
+size_t retro_serialize_size(void) { return getenv("STUBCORE_NOSTATE") ? 0 : sizeof frame; }
 bool retro_serialize(void *d, size_t n)
-{ if (n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
+{ if (getenv("STUBCORE_NOSTATE") || n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
 bool retro_unserialize(const void *d, size_t n)
 { if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
 
@@ -392,6 +396,12 @@ void retro_run(void)
 	int16_t held;
 
 	mic_frame();
+	if (getenv("STUBCORE_RAM")) {
+		FILE *f = fopen(getenv("STUBCORE_RAM"), "w");
+
+		if (f) { fprintf(f, "%u\n", (unsigned)frame); fclose(f); }
+	}
+	if (getenv("STUBCORE_END") && !access(getenv("STUBCORE_END"), F_OK)) env(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
 	/* Die from inside retro_run, on a frame late enough that RUNNING has long
 	 * gone out and the frontend is in its steady loop. Doing it on frame 0
 	 * would land during the warmup and prove less. */
