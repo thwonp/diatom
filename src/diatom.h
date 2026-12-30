@@ -415,9 +415,12 @@ void diatom_save_crash_wait(void);   /* in a crash handler: until no other threa
 void diatom_proto_shut(void);        /* the same place: nobody can reach this process any more */
 #endif
 bool diatom_state_load(diatom_core *c, const char *path);
-/* The load at a launch: not done when the game's .srm changed since the state
+/* The load at a launch: not done when the game's save changed since the state
  * was made. The state then moves to `older`, a free slot ("" = none). */
 bool diatom_state_resume(diatom_core *c, const char *path, const char *older);
+/* Cut off in play (save.c): state is the Auto state, NULL for none. Before the core touches the save folder. */
+void diatom_play_init(diatom_core *c, const char *save_dir, const char *state);
+void diatom_play_run(bool on);     /* before the game runs (on), and once it is stopped: a pause, the exit */
 
 /* scale.c - geometry is arithmetic and lives here, once, so every port agrees.
  * Performing the blit is hardware and belongs to the port.

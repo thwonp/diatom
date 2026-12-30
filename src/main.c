@@ -2338,6 +2338,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * belongs to. ADR-0026: Diatom never guesses this. */
 	diatom_cheevos_set_console((unsigned)sn->console);
 
+	diatom_play_init(g_core, g_policy.save_dir, sn->list_only ? NULL : sn->state_exit);
 	if (!diatom_core_start(g_core, sn->rom, sn->disc)) {
 #if defined(PLATFORM_ANDROID)
 		diatom_saving_hold();   /* as at the EXIT: this process may be about to go */
@@ -2391,6 +2392,7 @@ static int run_session_inner(const diatom_session *sn)
 		printf("diatom: no usable state at %s; starting the game normally\n",
 		       sn->state_load);
 	(void)resumed;   /* read on Android only */
+	diatom_play_run(true);
 
 	/* Standalone's install. Socket mode did this in terminate_init before it
 	 * ever listened, and re-doing it here is idempotent; standalone has no
@@ -3038,7 +3040,9 @@ static int run_session_inner(const diatom_session *sn)
 
 				diatom_env_rumble_hold(true);   /* no buzz under the menu */
 				if (text_now) g_box_told = true;
+				diatom_play_run(false);
 				resumed = menu_pause(sn, text_now ? "text" : switcher_now && !menu_now ? "switcher" : "");
+				if (resumed) diatom_play_run(true);
 				if (resumed) diatom_env_rumble_hold(false);
 
 				/* The summary line divides frames by wall clock, and an open
@@ -3310,6 +3314,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * it is a defect, then the state, which is a convenience. */
 	diatom_env_rumble_end();
 	diatom_save_shutdown();
+	diatom_play_run(false);
 #if defined(PLATFORM_ANDROID)
 	if (g_exit_saved) {
 		g_exit_saved = false;

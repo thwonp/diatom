@@ -716,6 +716,7 @@ check-proto: $(wildcard $(BIN))
 check-stateplane: $(BIN) $(STUB)
 	@python3 test/stateplane.py
 	@python3 test/nostates.py
+	@python3 test/cutoff.py
 
 # The port's audio contract: falls back, is idempotent, and ALWAYS returns.
 # The last one is the reason this exists - a close that joins a stuck audio
