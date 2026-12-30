@@ -224,6 +224,24 @@ static void test_kept(void)
 	fresh(); unlink(g_bmp); unlink(g_kept); unlink(g_kbmp);
 	put_byte(g_state, 1); session(0, 0x20, false);
 	CHECK(!exists(g_kept), "a damaged state is not kept");
+#if defined(PLATFORM_ANDROID)
+	{
+		const char *name = g_name;
+
+		/* native PICO-8's is, and said, but never in place of one kept already (pdroid-0v3.10) */
+		g_name = "PICO-8 (native)";
+		put_state(g_name, g_ver, SZ, 0x22);
+		if (truncate(g_state, 400)) {}
+		CHECK(!session(-1, 0x23, false) && RULED_OUT_SAID && exists(g_kept), "native PICO-8: a damaged one is kept, and said");
+		unlink(g_kept); unlink(g_kbmp);
+		put_state(g_name, g_ver, SZ, 0x24);
+		CHECK(rename(g_state, g_kept) == 0, "native PICO-8: a good one kept");
+		put_state(g_name, g_ver, SZ, 0x22);
+		if (truncate(g_state, 400)) {}
+		CHECK(diatom_state_load(&g_core, g_state) && mem_is(0x24), "native PICO-8: the kept one loads in place of a damaged one");
+		g_name = name;
+	}
+#endif
 #if !defined(PLATFORM_ANDROID)
 	fresh(); put_state("OtherCore", "1", SZ, 0x20); session(0, 0x20, false);
 	CHECK(!exists(g_kept), "another core's state is not kept");

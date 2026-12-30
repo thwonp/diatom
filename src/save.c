@@ -1491,6 +1491,26 @@ static void pad_fit(diatom_core *c, const struct state_header *h)
 	c->set_controller_port_device(0, c->controller_type);
 }
 
+/* A damaged state is worth nothing, and passed over without a word. Not native
+ * PICO-8's: its player is told, and it is kept unless an older one is
+ * (pdroid-0v3.10). */
+static int state_damaged(diatom_core *c, const char *path, bool *tell)
+{
+#if defined(PLATFORM_ANDROID)
+	struct retro_system_info si = {0};
+	char kept[1100];
+
+	c->get_system_info(&si);
+	if (si.library_name && !strcmp(si.library_name, "PICO-8 (native)")) {
+		*tell = true;
+		if (snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept && access(kept, F_OK) != 0) return LOAD_UNFIT;
+	}
+#else
+	(void)c; (void)path; (void)tell;
+#endif
+	return LOAD_NO;
+}
+
 /* *tell: the player should hear that an older version's state did not load. */
 static int state_load_file(diatom_core *c, const char *path, bool *tell)
 {
@@ -1510,7 +1530,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	    (h.version != STATE_VERSION && h.version != STATE_VERSION_RAW)) {
 		logf_(DIATOM_LOG_WARN, "state: %s is not a Diatom state", path);
 		fclose(f);
-		return LOAD_NO;
+		return state_damaged(c, path, tell);
 	}
 
 	/* A state is only meaningful to the exact core that wrote it. Refusing is
@@ -1585,7 +1605,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	if (!ok) {
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
 		free(buf);
-		return LOAD_NO;
+		return state_damaged(c, path, tell);
 	}
 
 	if (foreign) {
