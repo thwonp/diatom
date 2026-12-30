@@ -17,7 +17,9 @@
  * 16.6 ms frame budget of which present already takes 8.4 ms. So a save write
  * can NEVER happen on the frame thread; that is what the writer thread is for.
  */
+#include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdarg.h>
 #include <fcntl.h>
 #ifdef __GLIBC__
@@ -739,22 +741,31 @@ static void kept_swap(const char *path)
  * none it is kept like a refused one. By content and not by time: a device's
  * clock can be wrong. Only a resume asks; a slot the player picks just loads.
  *
- * Not checked: a state from before this, a .srm that is gone, and games whose
- * core writes its own files, which Diatom does not know. */
+ * Not checked: a state from before this, and a .srm that is gone. A core that
+ * writes its own files: CUT OFF IN PLAY, below. */
 #define SRM_TAG "SRM1"
 
-/* FNV-1a, 64 bits, of the file on the card. False when there is none. */
+/* FNV-1a, 64 bits. */
+#define FNV_START 0xcbf29ce484222325ull
+static uint64_t fnv(uint64_t h, const uint8_t *b, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+	return h;
+}
+
+/* Of the file on the card. False when there is none. */
 static bool srm_hash(uint8_t out[8])
 {
 	uint8_t  b[16384];
-	uint64_t h = 0xcbf29ce484222325ull;
-	size_t   n, i;
+	uint64_t h = FNV_START;
+	size_t   n;
 	FILE    *f = fopen(g_sram_path, "rb");
 	bool     ok;
 
 	if (!f) return false;
-	while ((n = fread(b, 1, sizeof b, f)) > 0)
-		for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+	while ((n = fread(b, 1, sizeof b, f)) > 0) h = fnv(h, b, n);
 	ok = !ferror(f);
 	fclose(f);
 	memcpy(out, &h, 8);
@@ -781,6 +792,93 @@ static bool srm_newer(const char *path)
 	if (!ok || memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
 	    memcmp(h.srm_tag, SRM_TAG, 4) != 0 || !srm_hash(now)) return false;
 	return !h.srm_there || memcmp(now, h.srm_hash, 8) != 0;
+}
+
+/* ============================================================================
+ * CUT OFF IN PLAY (TortOS plorpos-qzit).
+ * ============================================================================
+ *
+ * The same loss where the core writes the save files itself (a Dreamcast's
+ * memory card, a PSP's SAVEDATA): saved in the game, then a crash or an empty
+ * battery, and the older Auto state came back over the newer save.
+ *
+ * So while a game runs, `<auto state>.playing` holds a print of its save
+ * folder as it was when the Auto state last was the newest there is. A start
+ * that finds the file was cut off; if the folder is another one by then, the
+ * save is newer and the state is not resumed (diatom_state_resume). One there
+ * already stays as it is until the next Auto state, however many starts are
+ * cut off or do not resume.
+ *
+ * An Auto state on the card renews it, or, with the game stopped, removes it:
+ * the state and the saves agree, and what another game or device then changes
+ * in the folder is no sign of anything. It is back before the game runs on.
+ *
+ * Dates are only ever compared for a change, in steps of 2 s: what FAT keeps,
+ * so a file reads the same after a reboot. */
+static char g_play[1100], g_play_dir[1024];   /* the file ("" = no check), the save folder */
+static bool g_play_newer;                     /* found at the start: the folder changed */
+static bool g_play_held;                      /* the game is stopped: paused, or on its way out */
+
+/* Names, sizes and dates, in any order. Not Diatom's own .srm and .rtc, which
+ * SRM_TAG and the state answer for, nor what starts with a dot (Syncthing's). */
+static bool play_walk(const char *dir, uint64_t seed, int depth, uint64_t *sum)
+{
+	char path[1600];
+	struct dirent *e;
+	struct stat st;
+	bool ok = true;
+	DIR *d = opendir(dir);
+
+	if (!d) return false;
+	while (ok && (errno = 0, e = readdir(d))) {
+		const char *n = e->d_name;
+		uint64_t h = fnv(seed, (const uint8_t *)n, strlen(n) + 1);
+
+		if (n[0] == '.' || strstr(n, ".srm") || strstr(n, ".rtc")) continue;
+		ok = snprintf(path, sizeof path, "%s/%s", dir, n) < (int)sizeof path && lstat(path, &st) == 0;
+		if (ok && S_ISDIR(st.st_mode)) ok = depth < 8 && play_walk(path, h, depth + 1, sum);
+		else if (ok) {
+			const int64_t v[2] = { st.st_size, st.st_mtime / 2 };
+
+			*sum += fnv(h, (const uint8_t *)v, sizeof v);
+		}
+	}
+	if (!e && errno) ok = false;
+	closedir(d);
+	return ok;
+}
+
+/* False when the folder cannot be read: then there is no check. */
+static bool play_print(uint64_t *v)
+{
+	*v = 0;
+	return play_walk(g_play_dir, FNV_START, 0, v);
+}
+
+static void play_write(uint64_t v)
+{
+	char b[24];
+
+	write_atomic(g_play, b, (size_t)snprintf(b, sizeof b, "%016" PRIx64 "\n", v));
+}
+
+static bool play_auto(const char *path)
+{
+	size_t n = strlen(path);
+
+	return g_play[0] && !strncmp(g_play, path, n) && !strcmp(g_play + n, ".playing");
+}
+
+static bool play_newer(const char *path) { return g_play_newer && play_auto(path); }
+
+/* The state at path is on the card, and nothing has run since it was made. */
+static void play_saved(const char *path)
+{
+	uint64_t v;
+
+	if (!play_auto(path)) return;
+	if (g_play_held) unlink(g_play);
+	else if (play_print(&v)) play_write(v);
 }
 
 /* The state and its picture to a slot that is free; never over one that is not. */
@@ -880,7 +978,7 @@ static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
 /* One deferred write at a time. Anything that reads or replaces a state file
  * calls diatom_state_wait first, so a launch straight after a quit loads the
  * state that quit wrote, never the one before it. */
-static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; int saving; } g_lz;
+static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside; int saving; char play[1100]; } g_lz;
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
@@ -889,6 +987,7 @@ static void *lazy_write(void *arg)
 	(void)arg;
 	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
+		if (g_lz.play[0]) unlink(g_lz.play);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
 	} else if (g_lz.aside)
@@ -907,6 +1006,43 @@ void diatom_state_wait(void)
 	g_lz_live = false;
 }
 
+void diatom_play_init(diatom_core *c, const char *save_dir, const char *state)
+{
+	struct retro_system_info si = { 0 };
+	uint64_t was, now;
+	FILE *f;
+	bool  ok;
+
+	g_play[0] = '\0';
+	g_play_newer = g_play_held = false;
+	if (!state || !save_dir) return;
+	c->get_system_info(&si);
+	/* Native PICO-8 refuses a state older than the cart's data by itself, and Splore fills its folder with files. */
+	if (si.library_name && !strcmp(si.library_name, "PICO-8 (native)")) return;
+	/* Its exit state may still be on its way; another game's is not waited for. */
+	if (!strcmp(g_lz.path, state)) diatom_state_wait();
+	snprintf(g_play_dir, sizeof g_play_dir, "%s", save_dir);
+	if (snprintf(g_play, sizeof g_play, "%s.playing", state) >= (int)sizeof g_play) { g_play[0] = '\0'; return; }
+
+	if (!(f = fopen(g_play, "r"))) return;
+	ok = fscanf(f, "%" SCNx64, &was) == 1;
+	fclose(f);
+	if (!ok) unlink(g_play);
+	else g_play_newer = play_print(&now) && now != was;
+}
+
+void diatom_play_run(bool on)
+{
+	uint64_t v, t0 = now_us(), t1;
+
+	g_play_held = !on;
+	if (!on || !g_play[0] || access(g_play, F_OK) == 0 || !play_print(&v)) return;
+	t1 = now_us();
+	play_write(v);
+	logf_(DIATOM_LOG_INFO, "save: .playing: folder read %u ms, write %u",
+	      (unsigned)((t1 - t0) / 1000), (unsigned)((now_us() - t1) / 1000));
+}
+
 bool diatom_state_save_lazy(diatom_core *c, const char *path)
 {
 	SAVING;
@@ -919,6 +1055,7 @@ bool diatom_state_save_lazy(diatom_core *c, const char *path)
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	g_lz.buf = buf; g_lz.total = total; g_lz.payload = payload;
 	g_lz.aside = kept_aside(path);   /* here, not on the thread: the launcher writes the new picture next */
+	snprintf(g_lz.play, sizeof g_lz.play, "%s", play_auto(path) ? g_play : "");   /* an exit's: play_saved, on the thread */
 	g_lz.saving = saving;            /* the thread's from here: no gap before it runs */
 	saving = -1;
 	if (pthread_create(&g_lz_thr, NULL, lazy_write, NULL) == 0) {
@@ -947,6 +1084,7 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	if (!ok && aside) kept_undo(path);
 	if (ok) {
 		marker_clear(path);
+		play_saved(path);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      payload, total, path);
 	}
@@ -1475,7 +1613,7 @@ static bool state_load(diatom_core *c, const char *path, bool resume)
 	diatom_state_wait();
 	r = state_load_file(c, path, &tell);
 	if (r != LOAD_OK && snprintf(kept, sizeof kept, "%s.kept", path) < (int)sizeof kept &&
-	    access(kept, F_OK) == 0 && !(resume && srm_newer(kept)) && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
+	    access(kept, F_OK) == 0 && !(resume && (srm_newer(kept) || play_newer(path))) && (k = state_load_file(c, kept, &quiet)) == LOAD_OK) {
 		kept_swap(path);
 		logf_(DIATOM_LOG_INFO, "state: the kept one loaded, back as %s", path);
 		r = LOAD_OK;
@@ -1499,7 +1637,7 @@ bool diatom_state_resume(diatom_core *c, const char *path, const char *older)
 {
 	if (!path) return false;
 	diatom_state_wait();
-	if (!srm_newer(path)) return state_load(c, path, true);
+	if (!srm_newer(path) && !(play_newer(path) && access(path, F_OK) == 0)) return state_load(c, path, true);
 
 	if (older_move(path, older)) {
 		logf_(DIATOM_LOG_INFO, "state: the save is newer than %s, now %s", path, older);
