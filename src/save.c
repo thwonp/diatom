@@ -20,6 +20,9 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -813,6 +816,15 @@ static bool older_move(const char *path, const char *slot)
 	return true;
 }
 
+/* A state's buffers go back to the system, not to the heap: after the first 30 MB state (native PICO-8) glibc has raised
+ * its mmap threshold, and 43 MB stayed with the process for as long as the game ran (measured; plorpos-prsg.5). */
+static void state_mem_back(void)
+{
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
+}
+
 /* The state to write, header and payload in one malloc'd buffer; NULL if the
  * core cannot serialise. *total is its size, *payload the core's part. */
 static uint8_t *state_build(diatom_core *c, size_t *total, size_t *payload)
@@ -899,6 +911,7 @@ static void *lazy_write(void *arg)
 		kept_undo(g_lz.path);
 	free(g_lz.buf);
 	g_lz.buf = NULL;
+	state_mem_back();
 	saving_off(&g_lz.saving);
 	return NULL;
 }
@@ -946,6 +959,7 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	aside = kept_aside(path);
 	ok = write_atomic(path, buf, total);
 	free(buf);
+	state_mem_back();
 	if (!ok && aside) kept_undo(path);
 	if (ok) {
 		marker_clear(path);
@@ -1437,6 +1451,7 @@ static bool state_load(diatom_core *c, const char *path, bool resume)
 	/* Worth keeping, and no worse than what is kept already: a state this core
 	 * reads and only its BIOS rules out is not given up for one it cannot. */
 	keep = r != LOAD_OK && r != LOAD_NO && r >= k;
+	state_mem_back();
 	refused_set(path, keep);
 	if (keep) diatom_proto_send("NOTICE\tcode=state_kept\tpath=%s", path);
 	else if (r != LOAD_OK && tell) compat_notice(path);
