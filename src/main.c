@@ -2797,7 +2797,7 @@ static int run_session_inner(const diatom_session *sn)
 		g_menu_held_switcher = false;
 
 		/* The box after the others: it is still open when they are done. */
-		const bool menu_wanted = take_pause_request() || menu_now || switcher_now, text_now = !menu_wanted && text_box_opened();
+		const bool menu_wanted = take_pause_request() || menu_now || switcher_now, text_now = !stop && !menu_wanted && text_box_opened();
 
 		if (menu_wanted || text_now) {
 			if (!diatom_proto_active()) {
