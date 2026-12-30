@@ -16,10 +16,11 @@ def check(name, ok, detail=""):
     if not ok: fails.append(name)
 
 class Diatom:
-    def __init__(self, tmp, **env):
+    def __init__(self, tmp, battery=True, **env):
         self.tmp, path = tmp, f"{tmp}/sock"
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy", TMPDIR=tmp,
-                   STUBCORE_SRAM="1", APP_UNFOCUSED=f"{tmp}/unfocused", APP_BACKGROUND=f"{tmp}/background", **env)
+                   **({"STUBCORE_SRAM": "1"} if battery else {}), APP_UNFOCUSED=f"{tmp}/unfocused", APP_BACKGROUND=f"{tmp}/background", **env)
+        if os.path.exists(path): os.unlink(path)
         with open(f"{tmp}/log", "w") as f:
             self.p = subprocess.Popen([BIN, "--socket", path, "--save", tmp], env=env, stdout=f, stderr=f)
         for _ in range(100):
@@ -86,8 +87,70 @@ def run(title, states, named):
             check("no error about states", "state: core reports no state" not in d.log() and "state: serialize failed" not in d.log())
         finally: d.close()
 
+def cut():
+    """Cut off in play (save.c): when .playing is there, and which state it says is older than a save. A core that writes its own."""
+    print("cut off in play")
+    with tempfile.TemporaryDirectory(prefix="diatom-appleft-") as tmp:
+        st, slot, rom, saves = f"{tmp}/game.state", f"{tmp}/game.1.state", f"{tmp}/game.bin", f"{tmp}/saves"
+        mark, t = st + ".playing", [1000000000]
+        def save(date=None, text=None, size=100, name="A1.bin"):
+            t[0] += 10
+            with open(f"{saves}/{name}", "w") as f: f.write(f"{text or t[0]}".ljust(size))
+            os.utime(f"{saves}/{name}", (date or t[0], date or t[0]))
+        def start():
+            d = Diatom(tmp, battery=False)
+            d.got = d.ask(f"RUN\tcore={STUB}\trom={rom}\tsave={saves}\texit_state={st}\tresume={st}\tolder={slot}", "RUNNING")
+            time.sleep(0.3)
+            return d
+        def came(d): return "state: restored" in d.log(), any(l.startswith("NOTICE\tcode=save_newer\t") for l in d.got)
+        def unfocus(d):
+            d.file("unfocused", True); time.sleep(0.5)
+            return "saving behind the game" in d.log()
+        def left(d): d.file("background", True); return d.ask(None, "SAVED")[-1:] == [f"SAVED\tpath={st}"]
+        os.mkdir(saves); open(rom, "w").write("x"); save()
+        d = start()
+        check("in play: .playing", os.path.exists(mark))
+        check("to the background: none", left(d) and not os.path.exists(mark))
+        save(); d.close(); d = start()
+        check("  ended there, another game saved: resumed", came(d) == (True, False), d.got)
+        left(d); d.ask("RESUME", "RUNNING"); time.sleep(0.3)
+        check("back from it: .playing", os.path.exists(mark))
+        d.close(); d = start()
+        check("  cut off before any save: resumed", came(d) == (True, False), d.got)
+        left(d); d.ask("RESUME", "RUNNING"); time.sleep(0.3); save(); d.close(); d = start()
+        check("  cut off after one: not resumed, and said", came(d) == (False, True) and os.path.exists(slot), d.got)
+        os.unlink(slot)
+        time.sleep(5); save(); was = open(mark).read()          # focus_save's FOCUS_SAVE_US since the start
+        check("the focus lost: a state, and .playing again", unfocus(d) and open(mark).read() != was)
+        d.close(); d.file("unfocused", False); d = start()
+        check("  cut off then: resumed", came(d) == (True, False), d.got)
+        time.sleep(5); unfocus(d); save(); d.close(); d.file("unfocused", False); d = start()
+        check("  cut off after a save: not resumed, and said", came(d) == (False, True), d.got)
+        os.unlink(slot)
+        # What a rename does to a date there: a new save with the old one's, and an old save with another.
+        save(date=5, text="old"); save(size=100000, name="big"); left(d); d.ask("RESUME", "RUNNING"); time.sleep(0.3)
+        save(date=9, text="old"); d.close(); d = start()
+        check("only a small file's date changed: resumed", came(d) == (True, False), d.got)
+        save(date=9, text="new"); d.close(); d = start()
+        check("only its contents: not resumed", came(d) == (False, True), d.got)
+        os.unlink(slot); left(d); d.ask("RESUME", "RUNNING"); time.sleep(0.3); save(size=100000, name="big"); d.close(); d = start()
+        check("a big file, by its date: not resumed", came(d) == (False, True), d.got)
+        os.unlink(slot)
+        time.sleep(5); save(); os.mkdir(st + ".tmp"); was = open(mark).read()
+        check("the focus lost and the state not written: .playing as it was", unfocus(d) and open(mark).read() == was)
+        os.rmdir(st + ".tmp"); d.file("unfocused", False); left(d); d.ask("STOP", "EXIT")
+        check("ended from the background: none", not os.path.exists(mark) and os.path.exists(st))
+        d.close(); d = start(); d.ask("PAUSE", "PAUSED"); d.file("unfocused", True); d.ask("FLUSH", "SAVED")
+        check("the focus lost in the menu: none", not os.path.exists(mark))
+        d.file("unfocused", False); d.ask("RESUME", "RUNNING"); time.sleep(0.3)
+        check("  the menu closed: .playing", os.path.exists(mark))
+        d.p.terminate(); d.p.wait()
+        check("told to end by the system, in play: none", not os.path.exists(mark))
+        d.close()
+
 run("a core with states", True, True)
 run("a core without, an exit state named, as the launcher does", False, True)
 run("a core without, none named", False, False)
+cut()
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

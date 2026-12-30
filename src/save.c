@@ -896,6 +896,26 @@ static char g_play[1100], g_play_dir[1024];   /* the file ("" = no check), the s
 static bool g_play_newer;                     /* found at the start: the folder changed */
 static bool g_play_held;                      /* the game is stopped: paused, or on its way out */
 
+#if defined(PLATFORM_ANDROID)
+/* A file renamed over another keeps, below Android's shared storage, the other's date: seen at once or only when a
+ * cache is dropped, a reboot for one. Then a new save looks like the old one, or an old one new. The cores that replace
+ * a save so have small ones (an N64 Controller Pak, fake-08's .kept, an ST-V EEPROM): by contents up to this size.
+ * What is written in place, a Dreamcast's memory card or a PSP's save, has its right date. */
+#define PLAY_READ_MAX 65536
+
+static bool play_read(const char *path, uint64_t *h)
+{
+	uint8_t b[16384];
+	ssize_t n;
+	int     fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0) return false;
+	while ((n = read(fd, b, sizeof b)) > 0) *h = fnv(*h, b, (size_t)n);
+	close(fd);
+	return n == 0;
+}
+#endif
+
 /* Names, sizes and dates, in any order. Not Diatom's own .srm and .rtc, which
  * SRM_TAG and the state answer for, nor what starts with a dot (Syncthing's). */
 static bool play_walk(const char *dir, uint64_t seed, int depth, uint64_t *sum)
@@ -915,8 +935,13 @@ static bool play_walk(const char *dir, uint64_t seed, int depth, uint64_t *sum)
 		ok = snprintf(path, sizeof path, "%s/%s", dir, n) < (int)sizeof path && lstat(path, &st) == 0;
 		if (ok && S_ISDIR(st.st_mode)) ok = depth < 8 && play_walk(path, h, depth + 1, sum);
 		else if (ok) {
-			const int64_t v[2] = { st.st_size, st.st_mtime / 2 };
+			int64_t v[2] = { st.st_size, st.st_mtime / 2 };
 
+#if defined(PLATFORM_ANDROID)
+			uint64_t in = h;
+
+			if (S_ISREG(st.st_mode) && st.st_size <= PLAY_READ_MAX && play_read(path, &in)) v[1] = (int64_t)in;
+#endif
 			*sum += fnv(h, (const uint8_t *)v, sizeof v);
 		}
 	}
@@ -1096,6 +1121,7 @@ static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside
 #if defined(PLATFORM_ANDROID)
 static bool      g_lz_behind;     /* diatom_state_save_behind's: packed and set aside on the thread too */
 static struct { char path[1088]; void *buf; size_t n; } g_lz_pic;   /* and its picture */
+static struct { bool on; uint64_t v; } g_lz_print;   /* the save folder as that state knows it, for .playing */
 #endif
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
@@ -1120,6 +1146,9 @@ static void *lazy_write(void *arg)
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
 		      g_lz.payload, g_lz.total, g_lz.path);
 #if defined(PLATFORM_ANDROID)
+		/* After the state: cut off in between, the new state is taken for an older one and goes to a slot. The other
+		 * way round, the old one would come back over the save. */
+		if (g_lz_behind && g_lz_print.on) play_write(g_lz_print.v);
 		if (g_lz_behind && g_lz_pic.buf) write_file(g_lz_pic.path, g_lz_pic.buf, g_lz_pic.n);
 #endif
 	} else if (g_lz.aside)
@@ -1219,12 +1248,15 @@ bool diatom_state_save_behind(diatom_core *c, const char *path, void *pic, size_
 
 	diatom_state_wait();
 	diatom_save_kick();
+	/* First: a save the core finishes meanwhile then counts as newer, not as one the state has. */
+	g_lz_print.on = path && play_auto(path) && play_print(&g_lz_print.v);
 	if (!path || !(buf = state_raw(c, &payload, true))) { free(pic); return false; }
 	snprintf(g_lz.path, sizeof g_lz.path, "%s", path);
 	snprintf(g_lz_pic.path, sizeof g_lz_pic.path, "%s", pic_path ? pic_path : "");
 	g_lz_pic.buf = pic; g_lz_pic.n = pic_n;
 	g_lz.buf = buf; g_lz.payload = payload;
 	g_lz.aside = false;
+	g_lz.play[0] = '\0';      /* the game plays on: .playing is renewed, not removed */
 	g_lz_behind = true;
 	g_lz.saving = saving;
 	saving = -1;

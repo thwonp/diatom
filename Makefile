@@ -680,6 +680,7 @@ check-appleft: $(STUB)
 	@env -u MAKEFLAGS CFLAGS="-DPLATFORM_ANDROID -Iport" $(MAKE) -s PORT=desktop BUILD=build/androidlike \
 	   PORT_EXTRA_desktop=test/androidport.c $(APP_BIN)
 	@python3 test/appleft.py $(STUB) $(APP_BIN)
+	@python3 test/cutoff.py $(APP_BIN)
 .PHONY: check-appleft
 
 # Deliberately NOT part of `check`. It needs a build and it runs in real time -

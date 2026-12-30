@@ -2,11 +2,12 @@
 """A game cut off in play, against the stub core (TortOS plorpos-qzit): the core writes its own save files, here this
 test does it for it, in the save folder.
 
-    python3 test/cutoff.py
+    python3 test/cutoff.py [DIATOM]
 """
 import os, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else f"{ROOT}/build/desktop/diatom"
 fails = []
 
 def check(name, ok, detail=""):
@@ -23,17 +24,17 @@ class Card:
     def save(self, name):
         """Another date and the same size: how a memory card changes."""
         self.t += 10
-        with open(f"{self.saves}/{name}", "w") as f: f.write("x" * 100)
+        with open(f"{self.saves}/{name}", "w") as f: f.write(f"{self.t:100d}")
         os.utime(f"{self.saves}/{name}", (self.t, self.t))
     def start(self, resume=True, older=None, **env):
         """What Diatom said up to RUNNING, and its log."""
         if not self.p:
-            env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy",
+            env = dict(os.environ, TMPDIR=self.dir, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy",
                        STUBCORE_SAVEDIR_PROBE="1", **env)    # it writes in the save folder at every load
             sock, self.log = f"{self.dir}/sock", f"{self.dir}/log"
             if os.path.exists(sock): os.unlink(sock)
             with open(self.log, "w") as f:
-                self.p = subprocess.Popen([f"{ROOT}/build/desktop/diatom", "--socket", sock], env=env, stdout=f, stderr=f)
+                self.p = subprocess.Popen([BIN, "--socket", sock], env=env, stdout=f, stderr=f)
             for _ in range(200):
                 if os.path.exists(sock): break
                 time.sleep(0.02)
