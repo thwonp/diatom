@@ -52,6 +52,8 @@
  * STUBCORE_NOSTATE=1 has no states, as native PICO-8, and STUBCORE_END=FILE ends the game by itself (SHUTDOWN) while FILE
  * is there (TortOS plorpos-prsg.3). STUBCORE_RAM=FILE writes FILE as each frame begins.
  *
+ * STUBCORE_BOX=FILE says what is in FILE, a digit, for its text box, and appends each key to FILE.keys.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -116,6 +118,26 @@ static bool stub_label(unsigned i, char *s, size_t n)
 	return true;
 }
 
+static void box_key(bool down, unsigned code, uint32_t ch, uint16_t mods)
+{
+	char path[512];
+	FILE *f;
+
+	(void)mods;
+	snprintf(path, sizeof path, "%s.keys", getenv("STUBCORE_BOX"));
+	if (down && (f = fopen(path, "a"))) { fprintf(f, "%u:%u ", code, (unsigned)ch); fclose(f); }
+}
+
+unsigned retro_text_box(void);
+unsigned retro_text_box(void)
+{
+	FILE *f = getenv("STUBCORE_BOX") ? fopen(getenv("STUBCORE_BOX"), "r") : NULL;
+	int c = f ? fgetc(f) : '1';
+
+	if (f) fclose(f);
+	return c == '0' || c == '2' ? (unsigned)(c - '0') : 1;
+}
+
 void retro_set_environment(retro_environment_t cb)
 {
 	bool no_game = true;
@@ -126,6 +148,7 @@ void retro_set_environment(retro_environment_t cb)
 		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
 	}
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
+	if (getenv("STUBCORE_BOX")) cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &(struct retro_keyboard_callback){ box_key });
 	if (cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &ver) && ver >= 1) {
 		static struct retro_disk_control_ext_callback ext = {
 			stub_set_eject, stub_get_eject, stub_get_index, stub_set_index,

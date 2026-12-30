@@ -209,6 +209,7 @@ static void parse_line(char *line, diatom_msg *out)
 	else if (!strcmp(field, "SETHOTKEYS")) out->kind = DIATOM_MSG_SETHOTKEYS;
 	else if (!strcmp(field, "DISC"))       out->kind = DIATOM_MSG_DISC;
 	else if (!strcmp(field, "SETDISC"))    out->kind = DIATOM_MSG_SETDISC;
+	else if (!strcmp(field, "TYPE"))       out->kind = DIATOM_MSG_TYPE;
 	else {
 		log_(DIATOM_LOG_WARN, "proto: ignoring unknown verb '%s'", field);
 		out->kind = DIATOM_MSG_NONE;
@@ -263,6 +264,8 @@ static void parse_line(char *line, diatom_msg *out)
 		else if (!strcmp(field, "console")) out->console = (int)strtol(v, NULL, 10);
 		else if (!strcmp(field, "key"))  snprintf(out->key,   sizeof out->key,   "%s", v);
 		else if (!strcmp(field, "value"))snprintf(out->value, sizeof out->value, "%s", v);
+		else if (!strcmp(field, "text")) snprintf(out->value, sizeof out->value, "%s", v);
+		else if (!strcmp(field, "end"))  snprintf(out->end,   sizeof out->end,   "%s", v);
 		else if (!strcmp(field, "map"))  snprintf(out->map,   sizeof out->map,   "%s", v);
 		else if (!strcmp(field, "kind")) snprintf(out->lkind, sizeof out->lkind, "%s", v);
 		else if (!strcmp(field, "index")) out->index = (int)strtol(v, NULL, 10);

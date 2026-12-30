@@ -1196,7 +1196,34 @@ static bool take_pause_request(void)
 	return v;
 }
 
-static bool menu_pause(const diatom_session *sn, bool switcher)
+/* The core's text box (ADR-0053): opened, and the launcher not told yet. */
+static bool g_box_told;
+
+static bool text_box_opened(void)
+{
+	if (g_core->text_box && g_core->text_box() == 2) return !g_box_told && diatom_proto_connected();
+	g_box_told = false;
+	return false;
+}
+
+static void press_key(unsigned code, uint32_t ch)
+{
+	g_core->keyboard(true, code, ch, 0);
+	g_core->keyboard(false, code, ch, 0);
+}
+
+/* TYPE. Escape only closes a box that is open: anywhere else it is a key the player never pressed. */
+static void type_text(const diatom_msg *m)
+{
+	if (!g_core || !g_core->game_loaded || !g_core->keyboard) return;
+	for (const char *p = m->value; *p; p++)
+		if (*p >= ' ' && *p <= '~') press_key(*p >= 'A' && *p <= 'Z' ? (unsigned)*p + 32 : (unsigned)*p, (uint32_t)*p);
+	if (!strcmp(m->end, "return")) press_key(RETROK_RETURN, '\r');
+	else if (!strcmp(m->end, "escape") && g_core->text_box && g_core->text_box() == 2) press_key(RETROK_ESCAPE, 27);
+}
+
+/* why: "", or the PAUSED's for= - "switcher", "text". */
+static bool menu_pause(const diatom_session *sn, const char *why)
 {
 	/* The pause preview goes out BEFORE PAUSED, so by the time the launcher
 	 * hears it owns the display, the frame it will dim and draw its menu over
@@ -1227,11 +1254,12 @@ static bool menu_pause(const diatom_session *sn, bool switcher)
 
 	/* A core without states: said here and not at load, since a core may know its size only once it has run. */
 	if (!g_core->serialize_size()) diatom_proto_send("STATES\ton=0");
+	if (g_core->text_box && !g_core->text_box()) diatom_proto_send("TEXTBOX\ton=0");
 
 	/* Symmetrical with RUNNING: the launcher may draw from here. A Menu
 	 * hold says so, and the launcher opens its game switcher instead of
 	 * the menu (TortOS plorpos-gl5.3). */
-	diatom_proto_send(switcher ? "PAUSED\tfor=switcher" : "PAUSED");
+	diatom_proto_send(*why ? "PAUSED\tfor=%s" : "PAUSED", why);
 
 	/* NOT for(;;). A paused Diatom blocks here on a socket with no timeout,
 	 * and this loop used to ignore g_terminate entirely - so SIGTERM set the
@@ -1891,6 +1919,7 @@ static void disc_set(const diatom_msg *m)
 static bool state_plane_msg(const diatom_msg *m)
 {
 	switch (m->kind) {
+	case DIATOM_MSG_TYPE:   type_text(m);               return true;
 	case DIATOM_MSG_INPUTS: diatom_input_emit_labels(); return true;
 	case DIATOM_MSG_MAP:    diatom_input_emit_map();    return true;
 	case DIATOM_MSG_SETMAP:
@@ -2767,7 +2796,10 @@ static int run_session_inner(const diatom_session *sn)
 
 		g_menu_held_switcher = false;
 
-		if (menu_now || switcher_now || take_pause_request()) {
+		/* The box after the others: it is still open when they are done. */
+		const bool menu_wanted = take_pause_request() || menu_now || switcher_now, text_now = !menu_wanted && text_box_opened();
+
+		if (menu_wanted || text_now) {
 			if (!diatom_proto_active()) {
 				if (!g_host_menu) stop = true;
 			} else {
@@ -2775,7 +2807,8 @@ static int run_session_inner(const diatom_session *sn)
 				bool resumed;
 
 				diatom_env_rumble_hold(true);   /* no buzz under the menu */
-				resumed = menu_pause(sn, switcher_now && !menu_now);
+				if (text_now) g_box_told = true;
+				resumed = menu_pause(sn, text_now ? "text" : switcher_now && !menu_now ? "switcher" : "");
 				if (resumed) diatom_env_rumble_hold(false);
 
 				/* The summary line divides frames by wall clock, and an open

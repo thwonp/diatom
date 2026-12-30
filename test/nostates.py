@@ -99,5 +99,44 @@ with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
         check("  and nothing was captured", " 0 captures" in open(d.log).read())
     finally: d.close()
 
+    # A core's text box (ADR-0053).
+    box = f"{tmp}/box"
+    def say(n):
+        with open(box + "~", "w") as f: f.write(str(n))
+        os.rename(box + "~", box)
+    def keys():
+        try:
+            with open(box + ".keys") as f: return [k.split(":")[1] for k in f.read().split()]
+        except FileNotFoundError: return []
+    say(1)
+    d = Diatom(tmp, STUBCORE_BOX=box)
+    try:
+        d.ask(RUN, "RUNNING"); time.sleep(0.3)
+        got = d.ask("PAUSE", "PAUSED")
+        check("a closed text box: a plain PAUSED", got[-1:] == ["PAUSED"] and "TEXTBOX\ton=0" not in got, got)
+        d.ask("TYPE\ttext=x\tend=escape", None, 0.3)
+        check("  text, but no Escape", keys() == ["120"], keys())
+        d.ask("RESUME", "RUNNING"); os.unlink(box + ".keys")
+        say(2)
+        got = d.ask(None, "PAUSED")
+        check("it opens: PAUSED for=text, unasked", got[-1:] == ["PAUSED\tfor=text"], got)
+        d.ask("TYPE\ttext=aB =1\tend=return", None, 0.3)
+        check("  TYPE: text and Return", keys() == ["97", "66", "32", "61", "49", "13"], keys())
+        d.ask("RESUME", "RUNNING")
+        check("  still open: no second pause", d.ask(None, "PAUSED", 1) == [])
+        say(1); time.sleep(0.3); os.unlink(box + ".keys"); say(2)
+        check("  opened again: again", d.ask(None, "PAUSED")[-1:] == ["PAUSED\tfor=text"])
+        d.ask("TYPE\tend=escape", None, 0.3)
+        check("  Escape while it is open", keys() == ["27"], keys())
+        d.ask("RESUME", "RUNNING"); say(1); time.sleep(0.3); say(0); time.sleep(0.3)
+        got = d.ask("PAUSE", "PAUSED")
+        check("a core that cannot say: TEXTBOX on=0", got[-2:] == ["TEXTBOX\ton=0", "PAUSED"], got)
+        # The menu asked for in the frame the box opens: first the one, then the other
+        say(2); d.ask("RESUME", "RUNNING"); got = d.ask(None, "PAUSED")
+        d.ask("PAUSE", None, 0.3)
+        d.ask("STOP", "EXIT")
+        check("  opened in a pause: told after it, and a STOP there ends the game", got[-1:] == ["PAUSED\tfor=text"], got)
+    finally: d.close()
+
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

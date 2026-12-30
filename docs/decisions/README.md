@@ -99,3 +99,4 @@ never started.
 | [0048](0048-the-vsync-lock-is-not-on-by-default-beyond-pokedaisy.md) | The vsync lock is not on by default for cores other than PokeDaisy | Accepted (Flip: superseded by 0049) |
 | [0049](0049-the-flip-retimes-its-panel-and-locks-every-core.md) | On the Miyoo Mini Flip, retime the panel to the core and lock every core to it | Accepted |
 | [0050](0050-sticks-for-the-cores-that-ask-a-dualshock-by-choice.md) | Sticks go to the cores that ask, and a DualShock is the launcher's choice | Accepted |
+| [0053](0053-a-core-says-its-text-box-is-open-the-launcher-types.md) | A core says its text box is open, and the launcher types | Accepted |
