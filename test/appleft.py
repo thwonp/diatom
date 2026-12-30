@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """What Android's Diatom writes when the app is left (background_save, focus_save), against the stub core.
 
-A core with states: the game's own save and one exit state, and SAVED. A core without (native PICO-8): the game's own save,
-once, with no SAVED and no try at a state, whether the launcher named an exit state or not (pdroid-0v3.4).
+A core with states: the game's own save and one exit state, and SAVED. One without (native PICO-8 in Splore): the game's own
+save and no SAVED, whether the launcher named an exit state or not, and STATES on=0 before the EXIT if it did (pdroid-0v3.10).
 
     python3 test/appleft.py STUBCORE DIATOM
 """
@@ -81,13 +81,13 @@ def run(title, states, named):
             got = d.ask("PAUSE", "PAUSED") + d.ask("FLUSH", "FLUSHED")
             check("a pause without the focus" + (" saves again" if states else ": no SAVED"),
                   [l for l in got if l.startswith("SAVED")] == saved, got)
-            check("and it ends", d.ask("STOP", "EXIT")[-1:] == ["EXIT\treason=user"])
-            n = d.log().count("state: core reports no state") + d.log().count("state: this core has none")
-            check("no error about states", n == (1 if named and not states else 0), n)   # focus_save's one, if told a path
+            got = d.ask("STOP", "EXIT")
+            check("and it ends", got[-1:] == ["EXIT\treason=user"] and ("STATES\ton=0" in got) == (named and not states), got)
+            check("no error about states", "state: core reports no state" not in d.log() and "state: serialize failed" not in d.log())
         finally: d.close()
 
 run("a core with states", True, True)
-run("a core without, as the launcher starts it", False, False)
-run("a core without, an exit state named", False, True)
+run("a core without, an exit state named, as the launcher does", False, True)
+run("a core without, none named", False, False)
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)
