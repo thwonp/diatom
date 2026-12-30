@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
         d.ask(f"{RUN}\texit_state={st}", "RUNNING"); time.sleep(0.3)
         open(end, "w").close()
         got = d.ask(None, "EXIT")
-        check("a core that ends by itself: STOPPING, EXIT", got[-2:] == ["STOPPING", "EXIT\treason=user"], got)
+        check("a core that ends by itself: STOPPING, no state, EXIT", got[-3:] == ["STOPPING", "STATES\ton=0", "EXIT\treason=user"], got)
         os.unlink(end)
         check("and the next game runs", d.ask(RUN, "RUNNING")[-1:] == ["RUNNING"])
         time.sleep(0.3)
@@ -85,6 +85,9 @@ with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
         d.ask(RUN, "RUNNING"); time.sleep(0.3)
         got = d.ask("PAUSE", "PAUSED")
         check("a core with states: not a word", got[-1:] == ["PAUSED"] and not any(l.startswith("STATES") for l in got), got)
+        d.ask("STOP", "EXIT")
+        got = d.ask(f"{RUN}\texit_state={st}", "RUNNING") and d.ask("STOP", "EXIT")
+        check("  nor at the exit", os.path.exists(st) and not any(l.startswith("STATES") for l in got), got)
     finally: d.close()
 
     d = Diatom(tmp, STUBCORE_NAME="PICO-8 (native)")

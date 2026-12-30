@@ -3045,8 +3045,10 @@ static int run_session_inner(const diatom_session *sn)
 	diatom_env_rumble_end();
 	diatom_save_shutdown();
 	if (sn->state_exit) {
-		if (g_stop_lazy && !g_terminate) diatom_state_save_lazy(g_core, sn->state_exit);
-		else diatom_state_save(g_core, sn->state_exit);
+		/* None written: the picture announced below is not the one of the state on the card, if there is one. */
+		if (!(g_stop_lazy && !g_terminate ? diatom_state_save_lazy(g_core, sn->state_exit)
+		                                  : diatom_state_save(g_core, sn->state_exit)))
+			diatom_proto_send("STATES\ton=0");
 	}
 	diatom_rewind_stats(&rw_stat);   /* for the summary, before the ring goes */
 	diatom_rewind_shutdown();
