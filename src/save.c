@@ -1000,6 +1000,9 @@ static const struct { const char *name; unsigned flags; } STATE_CORES[] = {
 	/* 0.7.0 reads 0.6.0's sections, and its state grew with them; one it does
 	 * not read it refuses, and the game is rolled back. */
 	{ "Yabanjin",  CORE_VARSIZE },
+	/* PICO-8's own memory, padded to an upper bound that grows with the cart's. Its core refuses what is not from the
+	 * same program, shim and device, and leaves the running game alone (TortOS plorpos-prsg.5). */
+	{ "PICO-8 (native)", CORE_VARSIZE },
 };
 
 /* States known NOT to carry over, by (core name, the version that wrote them):

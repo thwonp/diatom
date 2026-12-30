@@ -494,6 +494,8 @@ int main(void)
 	fresh(); g_name = "DSperate"; g_ver = "4.6.0-lr.1"; g_accept = false; g_corrupt_on_refuse = true;
 	put_state("DSperate", "3.3.0-lr.1", SZ, 0x25);
 	CHECK(!diatom_state_load(&g_core, g_state) && mem_is(0x11) && g_proto[0], "DSperate refusal: rolled back, notice");
+	fresh(); g_name = "PICO-8 (native)"; g_ver = "0.2"; g_want = SZ - 64; put_state(g_name, "0.1", SZ - 64, 0x26);
+	CHECK(diatom_state_load(&g_core, g_state) && g_unserializes == 1, "native PICO-8, a state of another size: the core is asked");
 	fresh(); put_state("PokeDaisy", "1.7.0-beta-desktop", SZ, 0x22); g_name = "PokeDaisy";
 	CHECK(diatom_state_load(&g_core, g_state) && !g_marker_seen, "same version still the plain path");
 
