@@ -1134,8 +1134,8 @@ __attribute__((weak)) void diatom_port_content_fps(double fps) { (void)fps; }
 /* Optional port hook: the core's library_name once its own threads exist, NULL as the game ends. A port may place the
  * emulation thread, the one calling, for that core. */
 __attribute__((weak)) void diatom_port_emu_thread(const char *core) { (void)core; }
-/* The core reads a touch panel's finger over its whole picture (PokeDaisy's companion, HUD and quick menu: a port with a
- * panel passes it as the libretro pointer, TortOS plorpos-oe0.41). */
+/* The core reads a touch panel's finger over its whole picture (PokeDaisy's companion, HUD and quick menu; native PICO-8's
+ * mouse): a port with a panel passes it as the libretro pointer (TortOS plorpos-oe0.41). */
 __attribute__((weak)) void diatom_port_touch_core(bool on) { (void)on; }
 /* Optional port hook: the panel's measured refresh in Hz, 0 when unknown. */
 __attribute__((weak)) double diatom_port_panel_hz(void) { return 0.0; }
@@ -2295,7 +2295,7 @@ static int run_session_inner(const diatom_session *sn)
 	show_late = diatom_core_shows_late(si.library_name);
 	diatom_audio_set_paces(false);   /* the last game's, as the next */
 	diatom_options_hold("ppsspp_frameskip", NULL);
-	diatom_port_touch_core(g_geom_follow);
+	diatom_port_touch_core(g_geom_follow || (si.library_name && !strcmp(si.library_name, "PICO-8 (native)")));
 
 	/* Most cores declare their options during core open, but not all: some
 	 * wait until content is loaded, because what they offer depends on the
