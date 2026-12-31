@@ -964,6 +964,38 @@ static void play_write(uint64_t v)
 	write_atomic(g_play, b, (size_t)snprintf(b, sizeof b, "%016" PRIx64 "\n", v));
 }
 
+#if defined(PLATFORM_ANDROID)
+/* A game swiped away in Recents was cut off too, on Android's word a normal end. Before this one's core changes the
+ * folder the games share: the others' files that still agree with it have nothing to tell, and would later take this
+ * game's saves for theirs. */
+static void play_settle(const char *state)
+{
+	char dir[1100], path[1400];
+	const char *own = strrchr(state, '/');
+	uint64_t was, now;
+	bool have = false, same;
+	struct dirent *e;
+	FILE *f;
+	DIR  *d;
+
+	if (!own || snprintf(dir, sizeof dir, "%.*s", (int)(own - state), state) >= (int)sizeof dir || !(d = opendir(dir))) return;
+	own = strrchr(g_play, '/') + 1;
+	while ((e = readdir(d))) {
+		size_t n = strlen(e->d_name);
+
+		if (n < 8 || strcmp(e->d_name + n - 8, ".playing") || !strcmp(e->d_name, own)) continue;
+		if (!have && !play_print(&now)) break;
+		have = true;
+		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+		if (!(f = fopen(path, "r"))) continue;
+		same = fscanf(f, "%" SCNx64, &was) == 1 && was == now;
+		fclose(f);
+		if (same) unlink(path);
+	}
+	closedir(d);
+}
+#endif
+
 static bool play_auto(const char *path)
 {
 	size_t n = strlen(path);
@@ -1189,6 +1221,9 @@ void diatom_play_init(diatom_core *c, const char *save_dir, const char *state)
 	if (!strcmp(g_lz.path, state)) diatom_state_wait();
 	snprintf(g_play_dir, sizeof g_play_dir, "%s", save_dir);
 	if (snprintf(g_play, sizeof g_play, "%s.playing", state) >= (int)sizeof g_play) { g_play[0] = '\0'; return; }
+#if defined(PLATFORM_ANDROID)
+	play_settle(state);
+#endif
 
 	if (!(f = fopen(g_play, "r"))) return;
 	ok = fscanf(f, "%" SCNx64, &was) == 1;

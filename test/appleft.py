@@ -97,7 +97,7 @@ def cut():
             t[0] += 10
             with open(f"{saves}/{name}", "w") as f: f.write(f"{text or t[0]}".ljust(size))
             os.utime(f"{saves}/{name}", (date or t[0], date or t[0]))
-        def start():
+        def start(st=st):
             d = Diatom(tmp, battery=False)
             d.got = d.ask(f"RUN\tcore={STUB}\trom={rom}\tsave={saves}\texit_state={st}\tresume={st}\tolder={slot}", "RUNNING")
             time.sleep(0.3)
@@ -144,6 +144,10 @@ def cut():
         check("the focus lost in the menu: none", not os.path.exists(mark))
         d.file("unfocused", False); d.ask("RESUME", "RUNNING"); time.sleep(0.3)
         check("  the menu closed: .playing", os.path.exists(mark))
+        d.close(); d = start(f"{tmp}/other.state"); save(); left(d); d.close(); d = start()
+        check("cut off, another game played and saved: resumed", came(d) == (True, False), d.got)
+        save(); d.close(); d = start(f"{tmp}/other.state"); save(); left(d); d.close(); d = start()
+        check("  cut off after a save, and the same: not resumed", came(d) == (False, True), d.got)
         d.p.terminate(); d.p.wait()
         check("told to end by the system, in play: none", not os.path.exists(mark))
         d.close()
