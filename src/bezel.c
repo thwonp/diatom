@@ -192,6 +192,8 @@ static bool frame(uint32_t *out, const art *a, int sw, int sh, diatom_rect pic)
 	return ok;
 }
 
+#define LOGO_BAR 12   /* a thinner bar stays black: a logo in it is a smudge */
+
 /* The part `s` of the art, whole and in its own shape, in the middle of `bar`, as large
  * as fits there but at most `k` times its size. */
 static bool strip(uint32_t *out, const art *a, int sw, int sh, diatom_rect s, diatom_rect bar, double k)
@@ -200,7 +202,7 @@ static bool strip(uint32_t *out, const art *a, int sw, int sh, diatom_rect s, di
 	tap *tx, *ty;
 	bool ok;
 
-	if (s.w <= 0 || s.h <= 0 || bar.w <= 0 || bar.h <= 0) return true;
+	if (s.w <= 0 || s.h <= 0 || min(bar.w, bar.h) < LOGO_BAR) return true;
 	k = fmin(k, fmin((double)bar.w / s.w, (double)bar.h / s.h));
 	to.w = max(1, (int)(s.w * k + 0.5));
 	to.h = max(1, (int)(s.h * k + 0.5));

@@ -101,6 +101,8 @@ check("  black above and below", extent(px, 0, 0, 960, 24), None)
 px = shot("aspect", d, "1.3")[0]                                 # 936x720: bars of 12
 centred("side, thin bar: as thick as the bar", px, (0, 0, 12, 720), (12, 90), RED)
 centred("  the other", px, (948, 0, 12, 720), (12, 180), BLUE)
+px = shot("aspect", d, "1.303")[0]                               # 938x720: bars of 11
+check("side, a bar too thin for a logo is black", extent(px, 0, 0, 11, 720), None)
 px = shot("aspect", d, "2")[0]                                   # 960x480: bars of 120
 centred("under, thick bar", px, (0, 0, 960, 120), (900, 120), GREEN)
 centred("  the other", px, (0, 600, 960, 120), (960, 64), WHITE)

@@ -59,6 +59,7 @@ No DS layout has one, and no mode without a bar.
 - The same files serve every device, system and mode, and a user's own image
   needs only its window found.
 - A logo is never cut or stretched, so one file does for thick and thin bars.
+  A bar under 12 pixels stays black: a logo in it is a smudge.
 - A file per screen and picture size was built first. The sizes depend on the
   core, the game and the mode, so that could not cover every system.
 - A change of rect with a bezel on costs the fitting, tens of milliseconds.
