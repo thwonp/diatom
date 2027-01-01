@@ -3708,6 +3708,9 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
+			/* What the port, a library or a core opened and left open must not
+			 * pile up, one more at each restart (TortOS plorpos-0spp.61). */
+			for (int fd = 3; fd < 1024; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));
