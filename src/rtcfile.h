@@ -6,6 +6,11 @@
  * mGBA's file gives Gambatte a base time far in the future, which it counts down from for hours on a
  * white screen (TortOS plorpos-dntd).
  *
+ * arqGBA's (its Game Boy side, 2.4) is 80 bytes: Gambatte's base time, the mark "aGBm", then mGBA's
+ * second five registers and saved time in mGBA's places, then details of its own. It is written anew
+ * every frame, as it holds the time of day. On the card it is mGBA's 48 bytes, which every core and
+ * every older Diatom reads, and only when the clock itself has moved (rtc_moved).
+ *
  * Gambatte's own file does the same on a console whose clock is earlier than the time in it (a flat
  * battery): it takes time(NULL) - base unsigned (TortOS plorpos-lxzb.35). Such a base is true, and
  * will be right again when the console's clock is. So it is never changed on the card or in a state:
@@ -68,6 +73,9 @@ static inline void rtc_release(struct rtc_standin *s, uint8_t *clock, size_t n)
 	s->held = false;
 }
 
+#define RTC_ARQ  80 /* arqGBA's clock in memory */
+#define RTC_CARD 48 /* and on the card */
+
 /* `in`, a .rtc file, as the `want` bytes the core keeps its clock in. False when `in` is not a clock
  * this can give that core, and `out` is then left alone. */
 static inline bool rtc_convert(const uint8_t *in, size_t n, uint8_t *out, size_t want, int64_t now)
@@ -126,6 +134,63 @@ static inline bool rtc_convert(const uint8_t *in, size_t n, uint8_t *out, size_t
 		return true;
 	}
 	return false;
+}
+
+/* arqGBA's 80 bytes as the 48 for the card. False before it has written them (its first frame). */
+static inline bool rtc_from_arq(const uint8_t *arq, uint8_t *card)
+{
+	if (memcmp(arq + 8, "aGBm", 4)) return false;
+	memcpy(card, arq + 20, 20);
+	memcpy(card + 20, arq + 20, 28);
+	return true;
+}
+
+/* A .rtc file as arqGBA's 80 bytes. *ahead: the clock starts after `now`; it then reads zero here and
+ * must not be written. A running clock is brought to `now` here, by way of its base, because the core
+ * takes a file saved a little ahead of the console's clock for one saved this instant. */
+static inline bool rtc_to_arq(const uint8_t *in, size_t n, uint8_t *arq, int64_t now, bool *ahead)
+{
+	uint8_t card[RTC_CARD], base[8];
+	uint8_t flags;
+
+	*ahead = false;
+	if (n == RTC_ARQ) { /* arqGBA's own, from another frontend */
+		if (!rtc_from_arq(in, card)) return false;
+	} else if (!rtc_convert(in, n, card, sizeof card, now)) {
+		return false;
+	}
+	/* The registers and the time are both true, or this is no clock: rtc_convert says which. */
+	if (!rtc_convert(card, sizeof card, base, sizeof base, now)) return false;
+	flags = card[36] & 0xc0;                                      /* carry and halt */
+	if (n == 4 || n == 8) *ahead = rtc_ahead(in, n, now);
+	else if (!(flags & 0x40)) *ahead = rtc_ahead(base, 8, now);
+	if (!(flags & 0x40) && !*ahead) {
+		rtc_convert(base, sizeof base, card, sizeof card, now);
+		card[36] |= flags;
+	}
+	memset(arq, 0, RTC_ARQ);
+	if (*ahead) return true;
+	memcpy(arq + 8, "aGBm", 4);
+	rtc_put_le(arq + 12, 8, (uint64_t)now);
+	memcpy(arq + 20, card + 20, 20);
+	rtc_put_le(arq + 40, 8, (uint64_t)now);
+	for (int i = 0; i < 5; i++) arq[52 + i] = card[20 + (4 - i) * 4]; /* as latched: DH first */
+	return true;
+}
+
+/* Has the clock been set, halted or started between `b` and `a`, a later one? Merely running on is no.
+ * Nor is the console's own clock having been put back meanwhile, by `back` seconds in all: arqGBA then
+ * goes on from the time it shows, so it is the time it is saved at that dropped (TortOS plorpos-ov4a). */
+static inline bool rtc_moved(const uint8_t *a, const uint8_t *b, int64_t back)
+{
+	uint8_t x[8], y[8];
+	int64_t d;
+
+	if ((a[36] ^ b[36]) & 0xc0) return true;
+	if (a[36] & 0x40) return memcmp(a + 20, b + 20, 20) != 0;
+	if (!rtc_convert(a, RTC_CARD, x, 8, 0) || !rtc_convert(b, RTC_CARD, y, 8, 0)) return true;
+	d = (int64_t)(rtc_le(x, 8) - rtc_le(y, 8)) + back;
+	return d < -2 || d > 2;
 }
 
 #endif

@@ -57,6 +57,7 @@
 
 #include "diatom_port.h"
 #include "gkd_gl.h"
+#include "finger.h"
 #include "port_clock.h"
 #include "port_ff.h"     /* the vibration motor (TortOS plorpos-5tm.4) */
 
@@ -784,6 +785,60 @@ static void draw_overlay(void)
 static bool        g_split;
 static diatom_rect g_split_top, g_split_bot;
 
+#if defined(DIATOM_PORT_ROTATE) || defined(DIATOM_PORT_RGDS)
+/* The finger on the game's panel (finger.h), the libretro pointer. */
+static finger g_fin;
+#if defined(DIATOM_PORT_ROTATE)
+static int    g_fingers;           /* on the glass while no game reads it (touch_event) */
+#endif
+/* A DS picture that is no split, and its bottom screen (diatom_port_ds_touch). */
+static bool        g_ds;
+static diatom_rect g_ds_bot, g_ds_cover;
+/* PokeDaisy's cores read the finger over their whole picture: its companion,
+ * HUD and quick menu, and its own DS screens (TortOS plorpos-oe0.41, plorpos-53q2). */
+static bool        g_touch_core;
+
+void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
+{
+	g_ds = ds;
+	g_ds_bot = bottom;
+	g_ds_cover = cover;
+	/* The picture moved under the finger, and a layout without a bottom screen
+	 * may never hear it lift: it is nobody's until it does (TortOS plorpos-vnkw.1). */
+	finger_reset(&g_fin, 0);
+#if defined(DIATOM_PORT_ROTATE)
+	g_fingers = 0;
+#endif
+}
+bool diatom_port_finger(void) { return g_fin.down; }
+void diatom_port_touch_core(bool on) { g_touch_core = on; }
+/* A pinch over the game is the launcher's switcher, so its first finger waits
+ * for a second: on the RG DS always, on the Rotate not in a DS game (TortOS
+ * gesture_read). Only a core that reads the whole picture has both. */
+void diatom_port_core_name(const char *name)
+{
+#if defined(DIATOM_PORT_RGDS)
+	g_fin.hold = name && !strncmp(name, "PokeDaisy", 9);
+#else
+	g_fin.hold = name && !strcmp(name, "PokeDaisy");
+#endif
+}
+
+/* An event of a panel w x h, in its pixels; `edges`: it has the launcher's
+ * swipes. */
+static void finger_event(const SDL_Event *e, int w, int h, bool edges)
+{
+	float x = e->tfinger.x * w, y = e->tfinger.y * h;
+
+	if (e->type == SDL_FINGERDOWN)
+		finger_down(&g_fin, e->tfinger.fingerId, x, y, w, edges ? h : 0, diatom_port_now_us());
+	else if (e->type == SDL_FINGERMOTION)
+		finger_move(&g_fin, e->tfinger.fingerId, x, y);
+	else if (e->type == SDL_FINGERUP)
+		finger_up(&g_fin, e->tfinger.fingerId);
+}
+#endif
+
 #if defined(DIATOM_PORT_RGDS)
 /* BOTH DS SCREENS ON BOTH PANELS (TortOS plorpos-rgds.17, prototype). While a
  * DS layout is up, the top screen fills the top panel (DSI-2, this window)
@@ -863,17 +918,15 @@ static void dual_present(bool linear)
 	SDL_GL_MakeCurrent(g_window, g_gl);
 }
 
-/* A finger on the bottom panel, in window 2's pixels. */
-static bool  g_t_down;
-static float g_tx, g_ty;
-
-static void dual_touch(const SDL_Event *e)
+/* The bottom panel is a DS's stylus and has no swipes; the game's own panel
+ * is touched where a core reads the whole picture. */
+static void touch_event(const SDL_Event *e)
 {
 	if (e->type != SDL_FINGERDOWN && e->type != SDL_FINGERMOTION && e->type != SDL_FINGERUP) return;
-	if (!g_dual || e->tfinger.windowID != SDL_GetWindowID(g_win2)) return;
-	g_tx = e->tfinger.x * g_w2;
-	g_ty = e->tfinger.y * g_h2;
-	g_t_down = e->type != SDL_FINGERUP;
+	if (g_dual) {
+		if (e->tfinger.windowID == SDL_GetWindowID(g_win2)) finger_event(e, g_w2, g_h2, false);
+	} else if (g_touch_core && e->tfinger.windowID == SDL_GetWindowID(g_window))
+		finger_event(e, g_sw, g_sh, true);
 }
 #endif
 
@@ -1441,113 +1494,33 @@ static void keys_read(void)
  * reached. */
 #define TOUCH_HOLD_MS 600
 #define TOUCH_STILL   0.08f   /* of the surface: farther is not a hold */
-static int      g_fingers;
 static float    g_tx0, g_ty0, g_tx, g_ty;
 static uint64_t g_t0_us;
 static bool     g_touch_spent;
 
-/* The pointer, in surface pixels. A touch that starts in the launcher's edge
- * band is held back up to TOUCH_TIGHT_MS: if it goes TOUCH_IN_PX inward it
- * was the launcher's swipe (Muse, the switcher) and the game never sees it;
- * otherwise it is delivered, late. The launcher decides with the same numbers
- * (TortOS platform.h GESTURE_TIGHT_*). */
-#define TOUCH_BAND_PX  12
-#define TOUCH_IN_PX    30
-#define TOUCH_TIGHT_MS 100
-static SDL_FingerID g_ptr_id;
-static float    g_px, g_py, g_py0;
-static int      g_ptr_edge;             /* +1 top band, -1 bottom, 0 none */
-static bool     g_ptr_on, g_ptr_down, g_ptr_pending, g_ptr_tap, g_ptr_release;
-static uint64_t g_ptr_t0_us;
-static bool     g_touch_core;           /* PokeDaisy: the finger over the whole picture (diatom_port_touch_core) */
-
-static void pointer_event(const SDL_Event *e)
-{
-	float x = e->tfinger.x * g_sw, y = e->tfinger.y * g_sh;
-
-	if (e->type == SDL_FINGERDOWN && !g_ptr_on) {
-		g_ptr_on = true;
-		g_ptr_id = e->tfinger.fingerId;
-		g_px = x; g_py = g_py0 = y;
-		g_ptr_edge = x < TOUCH_BAND_PX || x > g_sw - TOUCH_BAND_PX ? 0
-		           : y < TOUCH_BAND_PX ? 1 : y > g_sh - TOUCH_BAND_PX ? -1 : 0;
-		g_ptr_pending = g_ptr_edge != 0;
-		g_ptr_down = !g_ptr_pending;
-		g_ptr_t0_us = diatom_port_now_us();
-		return;
-	}
-	if (!g_ptr_on || e->tfinger.fingerId != g_ptr_id) return;
-	if (e->type == SDL_FINGERMOTION) {
-		g_px = x; g_py = y;
-		if (g_ptr_pending && (y - g_py0) * g_ptr_edge >= TOUCH_IN_PX) {
-			g_ptr_pending = false;         /* the launcher's swipe */
-			g_ptr_on = false;
-		}
-	} else if (e->type == SDL_FINGERUP) {
-		g_ptr_on = false;
-		if (g_ptr_pending) {               /* a tap at the very edge: late */
-			g_ptr_pending = false;
-			g_ptr_down = true;
-			g_ptr_tap = true;
-		} else if (!g_ptr_tap) g_ptr_down = false;
-	}
-}
-
-/* Once a frame: a held-back touch whose window ran out goes through; a late
- * tap is down for one frame, then up. */
-static void pointer_tick(void)
-{
-	if (g_ptr_release) { g_ptr_down = false; g_ptr_release = false; }
-	if (g_ptr_tap) { g_ptr_tap = false; g_ptr_release = true; }
-	if (g_ptr_pending &&
-	    diatom_port_now_us() - g_ptr_t0_us >= TOUCH_TIGHT_MS * 1000ull) {
-		g_ptr_pending = false;
-		g_ptr_down = true;
-	}
-}
+/* Whether the panel is the game's: a DS with its bottom screen shown, or a
+ * core that reads the whole picture. */
+static bool touch_game(void) { return g_split || g_touch_core || (g_ds && g_ds_bot.w > 0); }
 
 bool diatom_port_pointer(int16_t *x, int16_t *y)
 {
-	const diatom_rect b = g_split_bot;
-	float fx, fy;
+	const diatom_rect none = { 0, 0, 0, 0 };
 
-	if (!g_split && g_touch_core) {     /* the whole picture is the pointer's -1..1 both ways */
-		const diatom_rect d = g_last_dst;
-		if (!g_ptr_down || d.w <= 0 || d.h <= 0) return false;
-		fx = (g_px - d.x) / d.w;
-		fy = (g_py - d.y) / d.h;
-		if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return false;
-		*x = (int16_t)((fx * 2 - 1) * 0x7fff);
-		*y = (int16_t)((fy * 2 - 1) * 0x7fff);
-		return true;
-	}
-	if (!g_split || !g_ptr_down || b.w <= 0 || b.h <= 0) return false;
 	/* Bottom Overlay: the top screen drawn over the bottom one's corner is
 	 * not the bottom screen (plorpos-6ei.5). */
-	if (g_split_top.w < b.w && g_px >= g_split_top.x && g_px < g_split_top.x + g_split_top.w
-	    && g_py >= g_split_top.y && g_py < g_split_top.y + g_split_top.h) return false;
-	fx = (g_px - b.x) / b.w;
-	fy = (g_py - b.y) / b.h;
-	if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return false;   /* the other screen */
-	/* The frame is the two screens stacked: the bottom one is y 0..1 of
-	 * the pointer's -1..1. */
-	*x = (int16_t)((fx * 2 - 1) * 0x7fff);
-	*y = (int16_t)(fy * 0x7fff);
-	return true;
+	if (g_split)
+		return finger_over(&g_fin, g_split_bot, true, g_split_top.w < g_split_bot.w ? g_split_top : none, x, y);
+	if (g_ds) return finger_over(&g_fin, g_ds_bot, true, g_ds_cover, x, y);
+	return g_touch_core && finger_over(&g_fin, g_last_dst, false, none, x, y);
 }
 
 /* The panel is the stylus: no cursor, no stylus hotkey. */
 void diatom_port_stylus(bool down) { (void)down; }
 static void draw_cursor(void) {}
 
-/* PokeDaisy reads the finger over its whole picture (its companion, HUD and quick menu: TortOS plorpos-oe0.41): as a DS's
- * bottom screen, the first finger is the pointer, the launcher's edge swipes are held back the same way, and there is no
- * hold-for-Menu. */
-void diatom_port_touch_core(bool on) { g_touch_core = on; }
-
 static void touch_event(const SDL_Event *e)
 {
-	if (g_split || g_touch_core) { pointer_event(e); return; }
+	if (touch_game()) { finger_event(e, g_sw, g_sh, true); return; }
 	if (e->type == SDL_FINGERDOWN) {
 		if (g_fingers++ == 0) {
 			g_tx0 = g_tx = e->tfinger.x;
@@ -1567,7 +1540,7 @@ static void touch_hold(void)
 {
 	float dx = g_tx - g_tx0, dy = g_ty - g_ty0;
 
-	if (g_split || g_touch_core) { pointer_tick(); return; }
+	if (touch_game()) { finger_frame(&g_fin, diatom_port_now_us()); return; }
 	if (g_fingers != 1 || g_touch_spent) return;
 	if (dx * dx + dy * dy > TOUCH_STILL * TOUCH_STILL) { g_touch_spent = true; return; }
 	if (diatom_port_now_us() - g_t0_us < TOUCH_HOLD_MS * 1000ull) return;
@@ -1637,12 +1610,11 @@ bool diatom_port_pointer(int16_t *x, int16_t *y)
 	const diatom_rect b = g_split_bot;
 
 #if defined(DIATOM_PORT_RGDS)
-	if (g_dual) {                       /* the panel is the stylus */
-		if (!g_t_down || g_w2 <= 0 || g_h2 <= 0) return false;
-		*x = (int16_t)((g_tx / g_w2 * 2 - 1) * 0x7fff);
-		*y = (int16_t)(g_ty / g_h2 * 0x7fff);
-		return true;
-	}
+	const diatom_rect none = { 0, 0, 0, 0 };
+
+	if (g_dual)                         /* the panel is the stylus */
+		return finger_over(&g_fin, (diatom_rect){ 0, 0, g_w2, g_h2 }, true, none, x, y);
+	if (g_touch_core) return finger_over(&g_fin, g_last_dst, false, none, x, y);
 #endif
 	if (!g_split || g_cx < 0 || b.w <= 0 || b.h <= 0) return false;
 	*x = (int16_t)(((g_cx - b.x) / b.w * 2 - 1) * 0x7fff);
@@ -1678,11 +1650,13 @@ void diatom_port_input_poll(void)
 #if defined(DIATOM_PORT_ROTATE)
 		touch_event(&ev);
 #elif defined(DIATOM_PORT_RGDS)
-		dual_touch(&ev);
+		touch_event(&ev);
 #endif
 	}
 #if defined(DIATOM_PORT_ROTATE)
 	touch_hold();
+#elif defined(DIATOM_PORT_RGDS)
+	finger_frame(&g_fin, diatom_port_now_us());
 #endif
 	if (g_pad_fd >= 0)  pad_read();
 #if defined(DIATOM_PORT_RGDS)
@@ -2294,9 +2268,16 @@ void diatom_port_level_invalidate(void)
 		pad_resync();
 	}
 	g_switcher = false;
-	/* And the DS pointer: its finger lifted while the launcher had the
-	 * screen, unseen. */
-	g_ptr_on = g_ptr_down = g_ptr_pending = g_ptr_tap = g_ptr_release = false;
+	g_fingers = 0;
+#endif
+#if defined(DIATOM_PORT_ROTATE) || defined(DIATOM_PORT_RGDS)
+	/* And touches: one that began while the launcher had the screen is not
+	 * the game's, still down or not (TortOS plorpos-erep). A pump that finds
+	 * events already read hands those on and leaves the socket unread, so one
+	 * is not enough. */
+	for (int i = 0; i < 4; i++) SDL_PumpEvents();
+	SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
+	finger_reset(&g_fin, 0);
 #endif
 	/* And no hold repeats on from before: one held into the menu would
 	 * step on after Continue; a new press starts a new hold. */

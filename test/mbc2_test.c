@@ -12,6 +12,8 @@
 #include "diatom.h"
 
 /* What the two files want from the rest of Diatom. */
+void diatom_cheats_drop(diatom_core *c) { (void)c; }
+void diatom_pokes_reset(void) { }
 void diatom_port_log(diatom_log_level l, const char *m) { (void)l; (void)m; }
 uint64_t diatom_port_now_us(void) { return 0; }
 void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
@@ -167,6 +169,10 @@ static void same(const char *path, size_t file, size_t core)
 	stop();
 	was[3] ^= 1;
 	assert(slurp(g_srm, is, sizeof is) == core && !memcmp(was, is, n));
+	/* A longer file is kept whole: what this core does not have is still the game's. */
+	was[3] ^= 1;
+	if (file > core) assert(slurp(g_kept, is, sizeof is) == file && !memcmp(was, is, file));
+	else             assert(access(g_kept, F_OK) != 0);
 }
 
 int main(void)

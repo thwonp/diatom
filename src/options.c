@@ -47,6 +47,7 @@ typedef struct {
 	const char *desc;               /* in pool, or NULL */
 	const char *values;             /* first value in pool; NULL = no explicit list */
 	int         nvalues;
+	bool        changed;            /* set since the core last read it */
 } diatom_option;
 
 /* The value after `v` in an option's pool. */
@@ -80,7 +81,7 @@ typedef struct {
 	const void   *owner;            /* the diatom_core this belongs to */
 	diatom_option *opt;
 	int           n, cap;
-	bool          dirty;            /* a value changed since the core last asked */
+	bool          dirty;            /* an option may be `changed`: the per-frame poll's only look */
 } diatom_option_table;
 
 static diatom_option_table  g_tables[MAX_TABLES];
@@ -89,7 +90,7 @@ static diatom_option_table *g_active;
 /* Values named before the core has declared anything - the command line is
  * parsed long before retro_set_environment runs. Applied when definitions
  * arrive, so ordering does not matter to the caller. */
-static struct pending { char key[80], value[128]; } *g_pending;
+static struct pending { char key[80], value[128]; bool changed; } *g_pending;
 static int g_npending, g_pending_cap;
 
 static void log_(diatom_log_level lvl, const char *fmt, ...)
@@ -164,6 +165,7 @@ static void apply_pending(diatom_option *o)
 			continue;
 		}
 		snprintf(o->value, sizeof o->value, "%s", g_pending[i].value);
+		if (g_pending[i].changed) o->changed = g_active->dirty = true;
 		log_(DIATOM_LOG_INFO, "options: %s = %s", o->key, o->value);
 	}
 }
@@ -272,16 +274,32 @@ void diatom_options_hold(const char *key, const char *value)
 	g_held_key = key;
 	g_held = value;
 	o = find(key);
-	if (o && strcmp(o->value, value ? value : was)) g_active->dirty = true;
+	if (o && strcmp(o->value, value ? value : was)) o->changed = g_active->dirty = true;
 }
 
+/* The core's own read. It has the value now, so there is no change left to
+ * report: libretro's "updated since the last GET_VARIABLE", per option. The
+ * launcher sends a game's options before RUN, and the core reads them inside
+ * retro_load_game; reported again on the first frame, they made mGBA lay its
+ * fallback palette over Pokemon Blue's own whenever the game before had other
+ * options (TortOS plorpos-lxzb.18). An option the core did not read at load is
+ * still reported. */
 const char *diatom_options_get(const char *key)
 {
 	diatom_option *o = find(key);
+	int i;
 
+	if (o && o->changed) {
+		o->changed = false;
+		/* The request too: a core may declare again after reading. */
+		for (i = 0; i < g_npending; i++)
+			if (!strcmp(g_pending[i].key, key)) g_pending[i].changed = false;
+	}
 	if (o && g_held && !strcmp(key, g_held_key)) return g_held;
 	return (o && o->value[0]) ? o->value : NULL;
 }
+
+bool diatom_options_has(const char *key) { return find(key) != NULL; }
 
 /* Forget every value the launcher asked for. Called when a game ends, so the
  * next one starts from the core's own defaults plus whatever the launcher sends
@@ -307,8 +325,10 @@ void diatom_options_clear_pending(void)
 bool diatom_options_set(const char *key, const char *value)
 {
 	diatom_option *o = find(key);
+	bool changed;
 
 	if (!key || !value) return false;
+	changed = o && strcmp(o->value, value) && offered(o, value);
 
 	/* Recorded as INTENT, always, whether or not the core has declared this key
 	 * yet. The table below is the core's current state; this list is what the
@@ -341,6 +361,7 @@ bool diatom_options_set(const char *key, const char *value)
 			g_npending++;
 		}
 		snprintf(g_pending[i].value, sizeof g_pending[0].value, "%s", value);
+		if (changed) g_pending[i].changed = true;
 	}
 
 	if (!o) return true;             /* not declared yet; apply_pending will */
@@ -348,9 +369,9 @@ bool diatom_options_set(const char *key, const char *value)
 		log_(DIATOM_LOG_WARN, "options: %s does not offer '%s'", key, value);
 		return false;
 	}
-	if (strcmp(o->value, value)) {
+	if (changed) {
 		snprintf(o->value, sizeof o->value, "%s", value);
-		g_active->dirty = true;
+		o->changed = g_active->dirty = true;
 	}
 	return true;
 }
@@ -359,10 +380,16 @@ bool diatom_options_set(const char *key, const char *value)
  * must report a change exactly once. */
 bool diatom_options_take_update(void)
 {
-	bool d;
-	if (!g_active) return false;
-	d = g_active->dirty;
+	bool d = false;
+	int i;
+
+	if (!g_active || !g_active->dirty) return false;
 	g_active->dirty = false;
+	for (i = 0; i < g_active->n; i++) {
+		d |= g_active->opt[i].changed;
+		g_active->opt[i].changed = false;
+	}
+	for (i = 0; i < g_npending; i++) g_pending[i].changed = false;
 	return d;
 }
 

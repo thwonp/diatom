@@ -25,7 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cheats.h"
 #include "cheevos.h"
+#include "pokes.h"
 #include "diatom.h"
 
 static bool bind_sym(void *h, void *slot, const char *name)
@@ -103,7 +105,10 @@ bool diatom_core_open(diatom_core *c, const char *path)
 	BIND(unserialize,                "retro_unserialize");
 	BIND(get_memory_data,            "retro_get_memory_data");
 	BIND(get_memory_size,            "retro_get_memory_size");
-	/* Not worth refusing a core over. */
+	/* Not worth refusing a core over: without them it takes no codes. */
+	*(void **)&c->cheat_reset = dlsym(c->handle, "retro_cheat_reset");
+	*(void **)&c->cheat_set   = dlsym(c->handle, "retro_cheat_set");
+	*(void **)&c->cheat_failed = dlsym(c->handle, "retro_cheat_failed");
 	*(void **)&c->text_box    = dlsym(c->handle, "retro_text_box");
 
 	return true;
@@ -350,6 +355,7 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 	 * on every load, and a pointer kept from the previous game points into
 	 * memory that core has since freed - ADR-0025. */
 	diatom_cheevos_reset();
+	diatom_pokes_reset();
 	/* Same reason, one declaration further: forget the last game's pixel
 	 * format so this load's silence can be told from its agreement. */
 	diatom_env_pixfmt_begin();
@@ -502,6 +508,7 @@ bool diatom_core_start(diatom_core *c, const char *rom_path, int disc)
 void diatom_core_stop(diatom_core *c)
 {
 	diatom_disk_close(c);
+	diatom_cheats_drop(c);
 	if (c->game_loaded) {
 		c->unload_game();
 		c->game_loaded = false;

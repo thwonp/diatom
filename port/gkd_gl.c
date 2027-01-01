@@ -423,6 +423,26 @@ fail:
 	return false;
 }
 
+/* What a HW-render core may have left set, put back to what the passes here
+ * assume: their quad, no tests, no blend, no VAO of the core's. */
+static void reset_state(void)
+{
+	if (p_glBindVertexArray) p_glBindVertexArray(0);
+	p_glDisable(GL_SCISSOR_TEST);
+	p_glDisable(GL_DEPTH_TEST);
+	p_glDisable(GL_STENCIL_TEST);
+	p_glDisable(GL_BLEND);
+	p_glDisable(GL_CULL_FACE);
+	p_glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+	p_glVertexAttribPointer(A_VERTEX, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+	p_glVertexAttribPointer(A_TEXCOORD, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+	                        (void *)(2 * sizeof(float)));
+	p_glEnableVertexAttribArray(A_VERTEX);
+	p_glEnableVertexAttribArray(A_TEXCOORD);
+	p_glVertexAttrib4f(A_COLOR, 1, 1, 1, 1);
+	p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt)
 {
 	bool fresh = w != g_src_w || h != g_src_h || fmt != g_src_fmt;
@@ -459,6 +479,7 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 		ifmt = efmt = GL_RGBA; type = GL_UNSIGNED_BYTE;
 	}
 
+	if (g_hw_fbo) reset_state();   /* the host's own picture before a HW core's first (TortOS plorpos-0spp.72) */
 	p_glActiveTexture(GL_TEXTURE0);
 	p_glBindTexture(GL_TEXTURE_2D, g_src);
 	p_glPixelStorei(GL_UNPACK_ALIGNMENT, bpp == 2 ? 2 : 4);
@@ -474,32 +495,11 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 	p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
-/* What a HW-render core may have left set, put back to what the passes here
- * assume: their quad, no tests, no blend, no VAO of the core's. */
-static void reset_state(void)
-{
-	if (p_glBindVertexArray) p_glBindVertexArray(0);
-	p_glDisable(GL_SCISSOR_TEST);
-	p_glDisable(GL_DEPTH_TEST);
-	p_glDisable(GL_STENCIL_TEST);
-	p_glDisable(GL_BLEND);
-	p_glDisable(GL_CULL_FACE);
-	p_glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-	p_glVertexAttribPointer(A_VERTEX, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
-	p_glVertexAttribPointer(A_TEXCOORD, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-	                        (void *)(2 * sizeof(float)));
-	p_glEnableVertexAttribArray(A_VERTEX);
-	p_glEnableVertexAttribArray(A_TEXCOORD);
-	p_glVertexAttrib4f(A_COLOR, 1, 1, 1, 1);
-	p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-}
-
 bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left)
 {
 	if (!p_glBlitFramebuffer) {
 		p_glBlitFramebuffer = (void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned))
 		                      g_getproc("glBlitFramebuffer");
-		p_glBindVertexArray = (void (*)(unsigned))g_getproc("glBindVertexArray");
 		if (!p_glBlitFramebuffer) { fprintf(stderr, "gkdgl: no glBlitFramebuffer\n"); return false; }
 	}
 	reset_state();
@@ -555,6 +555,7 @@ bool gkdgl_hw_up(int w, int h, bool depth, bool stencil, unsigned *fbo)
 
 	gkdgl_hw_down();
 	*fbo = 0;
+	p_glBindVertexArray = (void (*)(unsigned))g_getproc("glBindVertexArray");
 	if ((depth || stencil) && (!gen_rb || !bind_rb || !rb_storage || !fb_rb)) return false;
 	p_glGenTextures(1, &g_hw_tex);
 	p_glBindTexture(GL_TEXTURE_2D, g_hw_tex);

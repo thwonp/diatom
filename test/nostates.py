@@ -49,7 +49,7 @@ def fps(log): return float(re.findall(r"frames in [\d.]+s = ([\d.]+) fps", open(
 
 with tempfile.TemporaryDirectory(prefix="diatom-nostates-") as tmp:
     st, end, ram = f"{tmp}/game.state", f"{tmp}/end", f"{tmp}/ram"   # ram: written at every retro_run
-    d = Diatom(tmp, STUBCORE_NOSTATE="1", STUBCORE_END=end, STUBCORE_RAM=ram)
+    d = Diatom(tmp, STUBCORE_NOSTATE="1", STUBCORE_END=end, STUBCORE_FRAMES=ram)
     try:
         got = d.ask(f"{RUN}\tresume={st}\texit_state={st}", "RUNNING")
         check("it starts, with a state asked for too", got[-1:] == ["RUNNING"], got)

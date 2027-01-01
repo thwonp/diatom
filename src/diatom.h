@@ -83,7 +83,10 @@ typedef struct {
 	bool   (*unserialize)(const void *, size_t);
 	void  *(*get_memory_data)(unsigned);
 	size_t (*get_memory_size)(unsigned);
-	unsigned (*text_box)(void);                        /* NULL if absent. Not libretro's, native PICO-8's: 0 cannot say, 1 closed, 2 open */
+	void   (*cheat_reset)(void);                       /* NULL if absent, as below */
+	void   (*cheat_set)(unsigned, bool, const char *);
+	int    (*cheat_failed)(unsigned);                  /* not libretro's: our fake-08 has it */
+	unsigned (*text_box)(void);                        /* likewise, native PICO-8's: 0 cannot say, 1 closed, 2 open */
 } diatom_core;
 
 /* zip.c - launcher libraries arrive zipped, one ROM per archive */
@@ -146,6 +149,8 @@ void diatom_env_bind(diatom_core *c, diatom_policy *p, diatom_port_caps *caps);
  * time. */
 void diatom_env_pixfmt_begin(void);
 void diatom_env_pixfmt_settle(diatom_core *c);
+/* main.c: a core's progress bar, 0 to 100 (SET_MESSAGE_EXT). */
+void diatom_on_progress(int percent);
 /* HW render (plorpos-0spp.1): the context after load, gone after unload. */
 bool diatom_env_hw_start(diatom_core *c);
 void diatom_env_hw_stop(void);
@@ -198,7 +203,8 @@ void        diatom_options_bind(const void *owner);
 void        diatom_options_define_v2(const struct retro_core_options_v2 *v2);
 void        diatom_options_define_v1(const struct retro_core_option_definition *defs);
 void        diatom_options_define_vars(const struct retro_variable *vars);
-const char *diatom_options_get(const char *key);
+const char *diatom_options_get(const char *key);   /* the core's own read: it has the value now */
+bool        diatom_options_has(const char *key);   /* the core declared it; no read */
 void        diatom_options_hold(const char *key, const char *value);   /* shown to the core instead; NULL: no more */
 bool        diatom_options_set(const char *key, const char *value);
 bool        diatom_options_take_update(void);   /* consumes the flag */
@@ -241,6 +247,8 @@ typedef enum {
 	DIATOM_MSG_OVERLAY,    /* composite `path` over the game for `count` ms */
 	DIATOM_MSG_CHEEVOS,    /* report the achievement set and what has fired */
 	DIATOM_MSG_SETCHEEVOS, /* load a set from `path`; empty unloads */
+	DIATOM_MSG_CHEATS,     /* report how many codes are on, and which failed */
+	DIATOM_MSG_SETCHEATS,  /* the codes that are on, from `path`; empty = none */
 	DIATOM_MSG_AUDIO,      /* report where sound is going */
 	DIATOM_MSG_SETAUDIO,   /* send it to `device`; empty means the default */
 	DIATOM_MSG_MUTE,       /* report whether the output is being held off */
@@ -305,8 +313,9 @@ typedef struct {
 	 * is not optional for them: an RA address is an offset into a per-console
 	 * space, so 0x06f3 means nothing until the launcher says which console. */
 	char cheevos[1024];    /* RUN: a set to watch from the first frame */
+	char cheats[1024];     /* RUN: codes on from the start, plorpos-4a6l */
 	int  console;          /* RUN / SETCHEEVOS */
-	char path[1024];       /* SAVE / LOAD / SETCHEEVOS */
+	char path[1024];       /* SAVE / LOAD / SETCHEEVOS / SETCHEATS */
 	char key[80];          /* SETOPT */
 	char value[128];       /* SETOPT */
 	char end[8];           /* TYPE, with its text in `value` */
@@ -394,6 +403,7 @@ void diatom_proto_emit_fatal(const char *line);
 bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path);
 void diatom_save_rtc_hold(void);    /* before each core_run(); rtcfile.h */
 void diatom_save_rtc_release(void); /* and after it */
+bool diatom_save_rtc_wants_frame(const char *state); /* run one before that state is loaded at the start */
 void diatom_save_tick(void);       /* once per frame; may schedule a write */
 bool diatom_save_now(void);        /* synchronous, through the writer; FLUSH. False: not on the card */
 void diatom_save_kick(void);       /* queues a write if SRAM changed, never waits; PAUSE */

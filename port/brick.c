@@ -54,6 +54,9 @@
 #endif
 
 #include "diatom_port.h"
+#ifdef DIATOM_PORT_ZERO40
+#include "finger.h"
+#endif
 #include "gkd_gl.h"
 #include "outgate.h"
 #include "port_clock.h"
@@ -1577,6 +1580,10 @@ bool diatom_port_init(diatom_port_caps *out)
 
 	gov_recover();
 
+	/* Off, whatever the last process left: a GPIO keeps its level when the one
+	 * that set it is killed (TortOS plorpos-0spp.58). */
+	diatom_port_rumble(0);
+
 	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR);
 	g_disp_fd  = open("/dev/disp", O_RDWR);
 	mixer_defaults();
@@ -2806,6 +2813,7 @@ static void debug_event(const char *what, int a, int b)
 
 #ifdef DIATOM_PORT_ZERO40
 static void ts_read(void);   /* the touch panel, below with the pointer */
+static void ts_forget(void);
 #endif
 
 void diatom_port_input_poll(void)
@@ -2959,6 +2967,9 @@ void diatom_port_level_invalidate(void)
 	 * would step on after Continue (plorpos-gkd.50.26's bug, in the
 	 * launcher); a new press starts a new hold. */
 	memset(g_level_next_us, 0, sizeof g_level_next_us);
+#ifdef DIATOM_PORT_ZERO40
+	ts_forget();
+#endif
 }
 
 /* `*count` is positions, not a maximum index, so it is one MORE than the
@@ -3125,15 +3136,44 @@ bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big)
 }
 #ifdef DIATOM_PORT_ZERO40
 /* The Zero 40's touch panel (axs_ts, five type-B slots in panel pixels) as the
- * libretro pointer: the first finger, over the picture as drawn - for the DS
- * frame shown whole (Even Split there), the bottom screen is its lower half,
- * which reads 0..0x7fff down, as the split ports' bottom screen does. The
+ * libretro pointer: the first finger (finger.h), over a DS's bottom screen
+ * where the layout has it, or over the whole picture of any other core. The
  * firmware SDL delivers no fingers, so evdev directly (TortOS plorpos-auv.4). */
 #define TS_SLOTS 5
 static int  g_ts_fd = -1;
 static uint64_t g_ts_tried;
 static int  g_ts_slot, g_ts_max_x = 480, g_ts_max_y = 800;
 static struct { bool down, was, moved; int x, y; } g_ts[TS_SLOTS];
+static finger g_fin;               /* finger.h; ids are slots */
+static bool        g_ds;
+static diatom_rect g_ds_bot, g_ds_cover;
+
+/* What is on the glass now, asked of the kernel; none of it is the game's.
+ * Slot and positions too: the kernel names them only when they change, and the
+ * change may have been in what was thrown away (TortOS plorpos-vnkw.1). */
+static void ts_sync(void)
+{
+	struct { __u32 code; __s32 v[TS_SLOTS]; } q;
+	struct input_absinfo a;
+	int n = 0;
+
+	if (ioctl(g_ts_fd, EVIOCGABS(ABS_MT_SLOT), &a) == 0 && a.value >= 0 && a.value < TS_SLOTS)
+		g_ts_slot = a.value;
+	q.code = ABS_MT_POSITION_X;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) >= 0)
+		for (int i = 0; i < TS_SLOTS; i++) g_ts[i].x = q.v[i];
+	q.code = ABS_MT_POSITION_Y;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) >= 0)
+		for (int i = 0; i < TS_SLOTS; i++) g_ts[i].y = q.v[i];
+	q.code = ABS_MT_TRACKING_ID;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) < 0) return;
+	for (int i = 0; i < TS_SLOTS; i++) {
+		g_ts[i].down = g_ts[i].was = q.v[i] >= 0;
+		g_ts[i].moved = false;
+		n += g_ts[i].down;
+	}
+	finger_reset(&g_fin, n);
+}
 
 static void ts_open(void)
 {
@@ -3153,6 +3193,7 @@ static void ts_open(void)
 			if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &a) == 0 && a.maximum > 0) g_ts_max_x = a.maximum;
 			if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &a) == 0 && a.maximum > 0) g_ts_max_y = a.maximum;
 			g_ts_fd = fd;
+			ts_sync();
 			return;
 		}
 		close(fd);
@@ -3181,25 +3222,51 @@ static void ts_read(void)
 				q.code = ABS_MT_POSITION_Y;
 				if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) == 0) g_ts[g_ts_slot].y = q.v[g_ts_slot];
 			}
-			for (int i = 0; i < TS_SLOTS; i++) { g_ts[i].was = g_ts[i].down; g_ts[i].moved = false; }
-		}
+			for (int i = 0; i < TS_SLOTS; i++) {
+				float x = (float)g_ts[i].x * (float)g_vinfo.xres / (float)g_ts_max_x;
+				float y = (float)g_ts[i].y * (float)g_vinfo.yres / (float)g_ts_max_y;
+
+				if (g_ts[i].down && !g_ts[i].was)
+					finger_down(&g_fin, i, x, y, (int)g_vinfo.xres, (int)g_vinfo.yres, diatom_port_now_us());
+				else if (g_ts[i].down && g_ts[i].moved) finger_move(&g_fin, i, x, y);
+				else if (!g_ts[i].down && g_ts[i].was) finger_up(&g_fin, i);
+				g_ts[i].was = g_ts[i].down;
+				g_ts[i].moved = false;
+			}
+		} else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) ts_sync();
 	}
+	finger_frame(&g_fin, diatom_port_now_us());
+}
+
+/* The launcher had the screen: what it left in the queue goes, and a finger
+ * still down from then is not the game's (TortOS plorpos-erep). */
+static void ts_forget(void)
+{
+	struct input_event ev[32];
+
+	if (g_ts_fd < 0) return;
+	while (read(g_ts_fd, ev, sizeof ev) > 0) { }
+	ts_sync();
+}
+
+bool diatom_port_finger(void) { return g_fin.down; }
+/* Not in a DS game (TortOS gesture_read), a pinch is the launcher's: the first
+ * finger waits for a second. */
+void diatom_port_core_name(const char *name) { g_fin.hold = name && !strcmp(name, "PokeDaisy"); }
+void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
+{
+	g_ds = ds;
+	g_ds_bot = bottom;
+	g_ds_cover = cover;
 }
 
 bool diatom_port_pointer(int16_t *x, int16_t *y)
 {
-	const diatom_rect d = g_host_dst;
-	float px, py, fx, fy;
+	const diatom_rect none = { 0, 0, 0, 0 };
 
-	if (!g_ts[0].down || !g_map_valid || d.w <= 0 || d.h <= 0) return false;
-	px = (float)g_ts[0].x * (float)g_vinfo.xres / (float)g_ts_max_x;
-	py = (float)g_ts[0].y * (float)g_vinfo.yres / (float)g_ts_max_y;
-	fx = (px - d.x) / d.w;
-	fy = (py - d.y) / d.h;
-	if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return false;
-	*x = (int16_t)((fx * 2 - 1) * 0x7fff);
-	*y = (int16_t)((fy * 2 - 1) * 0x7fff);
-	return true;
+	if (!g_map_valid) return false;
+	if (g_ds) return finger_over(&g_fin, g_ds_bot, true, g_ds_cover, x, y);
+	return finger_over(&g_fin, g_host_dst, false, none, x, y);
 }
 #else
 bool diatom_port_pointer(int16_t *x, int16_t *y) { (void)x; (void)y; return false; }

@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "cheevos.h"
+#include "pokes.h"
 #include "diatom.h"
 #include "stylus.h"
 #include "dpadstick.h"
@@ -572,6 +573,7 @@ static bool env_cb(unsigned cmd, void *data)
 	 * the duration of this call. */
 	case MASK(RETRO_ENVIRONMENT_SET_MEMORY_MAPS):
 		diatom_cheevos_note_map(data);
+		diatom_pokes_note_map(data);
 		return true;
 	case MASK(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS):
 		diatom_cheevos_note_support(data ? *(const bool *)data : true);
@@ -623,6 +625,15 @@ static bool env_cb(unsigned cmd, void *data)
 	case MASK(RETRO_ENVIRONMENT_GET_LOG_INTERFACE):
 		((struct retro_log_callback *)data)->log = core_log;
 		return true;
+	/* Only a progress bar: arqN64 makes a game's shaders in front of it, no picture for up to 20 s after an update of
+	 * the core (TortOS plorpos-0spp.72). Other messages are refused, as they always were. */
+	case MASK(RETRO_ENVIRONMENT_SET_MESSAGE_EXT): {
+		const struct retro_message_ext *m = data;
+
+		if (!m || m->type != RETRO_MESSAGE_TYPE_PROGRESS || m->progress < 0) return false;
+		diatom_on_progress(m->progress);
+		return true;
+	}
 	case MASK(RETRO_ENVIRONMENT_GET_LANGUAGE):
 		*(unsigned *)data = RETRO_LANGUAGE_ENGLISH;
 		return true;
@@ -990,6 +1001,7 @@ __attribute__((weak)) bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t 
 	(void)lx; (void)ly; (void)rx; (void)ry;
 	return false;
 }
+__attribute__((weak)) bool diatom_port_finger(void) { return false; }
 __attribute__((weak)) bool diatom_port_has_rumble(void) { return false; }
 __attribute__((weak)) void diatom_port_rumble(uint16_t strength) { (void)strength; }
 
@@ -1038,7 +1050,8 @@ static int16_t cb_input_state(unsigned port, unsigned device,
 	 * DS's bottom screen, TortOS plorpos-3yv.47). */
 	if (port == 0 && device == RETRO_DEVICE_POINTER) {
 		int16_t x = 0, y = 0;
-		bool down = sty_active() ? sty_pointer(&x, &y) : diatom_port_pointer(&x, &y);
+		/* A finger on the glass wins over the cross a stick or the d-pad moves. */
+		bool down = sty_active() && !diatom_port_finger() ? sty_pointer(&x, &y) : diatom_port_pointer(&x, &y);
 
 		if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return down;
 		if (id == RETRO_DEVICE_ID_POINTER_X) return x;

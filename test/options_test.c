@@ -117,14 +117,56 @@ int main(void)
 		      "the last option reads back what was set");
 		diatom_options_take_update();
 		diatom_options_hold(keys[0], "on");
-		CHECK(!strcmp(diatom_options_get(keys[0]), "on") && diatom_options_take_update(), "a held value is what the core reads");
+		CHECK(diatom_options_take_update() && !strcmp(diatom_options_get(keys[0]), "on"), "a held value is what the core reads");
 		diatom_options_hold(keys[0], "on");
 		CHECK(!diatom_options_take_update(), "and it is told once");
 		diatom_options_hold(keys[0], NULL);
-		CHECK(!strcmp(diatom_options_get(keys[0]), "off") && diatom_options_take_update(), "then what was set again");
+		CHECK(diatom_options_take_update() && !strcmp(diatom_options_get(keys[0]), "off"), "then what was set again");
+		/* Set while another value is held (PSP Frame Skip turned on in the menu, in fast-forward): the core reads the
+		 * held one, and is told of the new one when the hold ends. */
+		diatom_options_hold(keys[0], "off");
+		diatom_options_set(keys[0], "on");
+		CHECK(diatom_options_take_update() && !strcmp(diatom_options_get(keys[0]), "off"), "a value set meanwhile stays behind the held one");
+		diatom_options_hold(keys[0], NULL);
+		CHECK(diatom_options_take_update() && !strcmp(diatom_options_get(keys[0]), "on"), "and is told when the hold ends");
+		diatom_options_set(keys[0], "off");
 		option_lines = 0;
 		diatom_options_emit();
 		CHECK(option_lines == N, "OPTIONS lists every one");
+		diatom_options_clear_pending();
+	}
+
+	/* A change is reported until the core has read it, and not after
+	 * (TortOS plorpos-lxzb.18): options sent before a launch are read inside
+	 * retro_load_game, and mGBA answers a report by repainting the game. */
+	{
+		static const struct retro_variable vars[] = {
+			{ "read_opt", "Read at load; a|b|c" }, { "late_opt", "Read when told; a|b" }, { NULL, NULL },
+		};
+
+		diatom_options_bind(&owners[4]);
+		diatom_options_define_vars(vars);
+		CHECK(!diatom_options_take_update(), "a first declaration is no change");
+
+		diatom_options_set("read_opt", "b");        /* the next game's, before RUN */
+		diatom_options_define_vars(vars);           /* the core declares again for it */
+		CHECK(!strcmp(diatom_options_get("read_opt"), "b"), "the load reads the new value");
+		diatom_options_define_vars(vars);           /* and some declare once more */
+		CHECK(!diatom_options_take_update(), "a change the core read at load is not reported");
+
+		diatom_options_set("read_opt", "c");
+		diatom_options_set("late_opt", "b");
+		diatom_options_define_vars(vars);
+		diatom_options_get("read_opt");
+		CHECK(diatom_options_take_update(), "one it did not read is still reported");
+		diatom_options_define_vars(vars);
+		CHECK(!diatom_options_take_update(), "and once only");
+		diatom_options_clear_pending();
+
+		diatom_options_set("read_opt", "a");        /* from the menu, the game running */
+		CHECK(diatom_options_take_update(), "a change during play is reported");
+		diatom_options_set("read_opt", "a");
+		CHECK(!diatom_options_take_update(), "the same value again is no change");
 		diatom_options_clear_pending();
 	}
 
