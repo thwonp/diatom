@@ -501,8 +501,9 @@ bool diatom_save_rtc_wants_frame(const char *state)
 	       (snprintf(kept, sizeof kept, "%s.kept", state) < (int)sizeof kept && access(kept, F_OK) == 0);
 }
 
-/* A file whose base is ahead of the console's clock is still a good one: it is moved to
- * <name>.rtc.ahead.<base> before a clock the game has set is written. False if it could not be. */
+/* A file whose base is ahead of the console's clock is still a good one: it is copied to
+ * <name>.rtc.ahead.<base> before a clock the game has set is written. Copied, so that it is still the .rtc
+ * if that write fails (TortOS plorpos-o9lo). False if it could not be. */
 static bool rtc_keep_ahead(void)
 {
 	uint8_t in[9];
@@ -515,8 +516,9 @@ static bool rtc_keep_ahead(void)
 	fclose(f);
 	if (!rtc_ahead(in, n, (int64_t)time(NULL))) return true;
 	snprintf(kept, sizeof kept, "%s.ahead.%llu", g_rtc_path, (unsigned long long)rtc_le(in, (int)n));
+	if (access(kept, F_OK) == 0) return true;    /* by a try before this one */
 	logf_(DIATOM_LOG_WARN, "save: keeping the clock that was ahead as %s", kept);
-	return replace_file_sync(g_rtc_path, kept) == 0;
+	return write_atomic(kept, in, n);
 }
 
 /* The clock's base time, when it differs from what is on the card (or there is no file yet).
@@ -540,7 +542,6 @@ static bool rtc_flush(void)
 	}
 	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return true; /* never the stand-in */
 	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return true;
-	SAVING;   /* from here: keeping the old clock leaves no .rtc until the new one is written */
 	if (!rtc_keep_ahead() || !write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
 		g_rtc_retry = now_us() + WRITE_INTERVAL_US;
 		return false;
@@ -1466,6 +1467,26 @@ static bool state_unserialize(diatom_core *c, const void *buf, size_t n)
 	return ok;
 }
 
+/* A load in a running game: a core that took part of a state before it refused it would leave the player in a
+ * broken machine, so the game goes back to where it was (TortOS plorpos-o9lo). Not for the one at the start: it would
+ * cost every launch a snapshot, of a machine that has not run a frame yet. No snapshot to be had: as at the start. */
+static bool g_live;
+
+static bool state_live_try(diatom_core *c, const void *buf, size_t n)
+{
+	size_t   sn = c->serialize_size && c->serialize ? c->serialize_size() : 0;
+	uint8_t *snap = sn && sn <= STATE_SNAP_MAX ? malloc(sn) : NULL;
+	bool     ok;
+
+	if (snap && !c->serialize(snap, sn)) { free(snap); snap = NULL; }
+	ok = state_unserialize(c, buf, n);
+	if (!ok && snap)
+		logf_(DIATOM_LOG_WARN, state_unserialize(c, snap, sn) ? "state: refused, the game is as it was"
+		                                                      : "state: refused, and so was the way back");
+	free(snap);
+	return ok;
+}
+
 /* Snapshot, load, roll back. The marker is already down. */
 static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
                              const char **why)
@@ -1652,7 +1673,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		if (ok) { pad_fit(c, &h); diatom_cheevos_runtime_reset(); }
 		return ok ? LOAD_OK : LOAD_REFUSED;
 	}
-	ok = state_unserialize(c, buf, h.payload);
+	ok = g_live ? state_live_try(c, buf, h.payload) : state_unserialize(c, buf, h.payload);
 	marker_clear(path);
 	free(buf);
 	logf_(DIATOM_LOG_INFO, "state: %s %s",
@@ -1696,6 +1717,16 @@ static bool state_load(diatom_core *c, const char *path, bool resume)
 bool diatom_state_load(diatom_core *c, const char *path)
 {
 	return state_load(c, path, false);
+}
+
+bool diatom_state_load_live(diatom_core *c, const char *path)
+{
+	bool ok;
+
+	g_live = true;
+	ok = state_load(c, path, false);
+	g_live = false;
+	return ok;
 }
 
 bool diatom_state_resume(diatom_core *c, const char *path, const char *older)

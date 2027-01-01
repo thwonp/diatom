@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "diatom.h"
@@ -60,6 +62,7 @@ static bool   c_unser(const void *d, size_t n)
 		g_refuse = false;
 		memset(g_m.batt, 0xEE, sizeof g_m.batt);
 		memset(g_m.clock, 0x0E, sizeof g_m.clock);
+		memset(g_m.ram, 0xEE, sizeof g_m.ram);
 		return false;
 	}
 	memcpy(&g_m, d, n);
@@ -163,10 +166,41 @@ static void test_refused(void)
 	CHECK(!diatom_state_load(&g_core, g_state) && g_loads == 2 && intact(), "refused: the rollback too, still as before");
 	g_ver = "1"; g_refuse_all = false;
 
+	/* in a running game the whole machine goes back (TortOS plorpos-o9lo) */
+	game(6, 7); memset(g_m.ram, 5, sizeof g_m.ram); g_refuse = true; g_loads = 0;
+	CHECK(!diatom_state_load_live(&g_core, g_state) && g_loads == 2 && intact() && g_m.ram[0] == 5 && g_m.ram[99] == 5,
+	      "refused in play: the game is as it was");
+	CHECK(diatom_state_load_live(&g_core, g_state) && g_m.batt[0] == 1 && g_m.ram[0] != 5, "taken in play");
+
 	CHECK(diatom_state_load(&g_core, g_state) && g_m.batt[0] == 1 && g_m.clock[0] == 2, "taken: the state's own battery and clock");
 	game(6, 7);
 	diatom_save_shutdown();
 	CHECK(get(g_srm) == 6 && get(g_rtc) == 7, "refused: nothing of it at the exit");
+}
+
+/* A clock dated ahead, and a card that takes the copy of it but not the game's new one (TortOS plorpos-o9lo). */
+static void test_ahead(void)
+{
+	const uint64_t later = (uint64_t)time(NULL) + 86400;
+	char block[240], ahead[280];
+	uint8_t b[8] = { 0 };
+	FILE *f;
+
+	start();
+	diatom_save_shutdown();
+	snprintf(block, sizeof block, "%s.tmp", g_rtc);
+	snprintf(ahead, sizeof ahead, "%s.ahead.%llu", g_rtc, (unsigned long long)later);
+	CHECK((f = fopen(g_rtc, "wb")) && fwrite(&later, 1, 8, f) == 8 && !fclose(f), "ahead: a clock file");
+	diatom_save_init(&g_core, g_dir, "g.gbc");
+	diatom_save_rtc_hold();
+	memset(g_m.clock, 0, sizeof g_m.clock); g_m.clock[0] = 9;    /* the game sets its clock */
+	diatom_save_rtc_release();
+	mkdir(block, 0700);
+	CHECK(!diatom_save_now(), "ahead: the new clock does not reach the card");
+	CHECK((f = fopen(g_rtc, "rb")) && fread(b, 1, 8, f) == 8 && !fclose(f) && !memcmp(b, &later, 8), "ahead: the old one is still there");
+	rmdir(block);
+	diatom_save_shutdown();
+	CHECK(get(g_rtc) == 9 && access(ahead, F_OK) == 0, "ahead: written at the exit, the old one kept");
 }
 
 int main(void)
@@ -183,6 +217,7 @@ int main(void)
 	test_card(&g_bad_sync);
 	test_card(&g_bad_close);
 	test_refused();
+	test_ahead();
 
 	{ char cmd[240]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir); if (system(cmd)) {} }
 	if (failures) { printf("savefail: %d FAILED\n", failures); return 1; }

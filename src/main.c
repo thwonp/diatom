@@ -1194,7 +1194,7 @@ static bool load_state(const char *path)
 
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
 	diatom_cheats_lift(g_core);
-	ok = diatom_state_load(g_core, path);
+	ok = diatom_state_load_live(g_core, path);
 	diatom_cheats_apply(g_core);
 	if (!ok) return false;
 	forget_history();

@@ -418,6 +418,8 @@ void diatom_state_wait(void);
 void diatom_saving_hold(void);
 void diatom_saving_release(void);
 bool diatom_state_load(diatom_core *c, const char *path);
+/* The same in a running game: refused, and the game goes on from where it was. */
+bool diatom_state_load_live(diatom_core *c, const char *path);
 /* The load at a launch: not done when the game's save changed since the state
  * was made. The state then moves to `older`, a free slot ("" = none). */
 bool diatom_state_resume(diatom_core *c, const char *path, const char *older);
