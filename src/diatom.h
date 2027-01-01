@@ -161,6 +161,7 @@ bool diatom_env_new_geometry(int *w, int *h, double *aspect);   /* consumes the 
  * for keys that are normally the core's but are currently part of a host
  * chord. */
 void diatom_env_suppress(uint32_t mask);
+void diatom_env_analog(bool on);   /* RUN's pad=analog, set for every game (ADR-0050) */
 /* The Blow hotkey held: the mic reads loud noise (env.c, TortOS plorpos-6ei.3). */
 void diatom_env_mic_blow(bool on);
 void diatom_env_rumble_enable(bool on);   /* SETRUMBLE */
@@ -292,6 +293,7 @@ typedef struct {
 	 * (ADR-0016), and these are how they arrive. All optional. */
 	char resume[1024];     /* RUN: state to load at start, if it exists */
 	bool dualshock;        /* RUN: pad=dualshock; absent or anything else is the plain pad (ADR-0050) */
+	bool analog;           /* RUN: pad=analog; the plain pad, its stick not the d-pad too (ADR-0050) */
 	char older[1024];      /* RUN: a free slot for `resume` when the game's save is newer than it */
 	char exit_state[1024]; /* RUN: state written on every way out */
 	bool lazy;             /* STOP: the exit state may reach the card after EXIT (menu Quit only) */

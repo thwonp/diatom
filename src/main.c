@@ -70,6 +70,7 @@ typedef struct diatom_session {
 	int           console;    /* which console's address space it is written against */
 	int           disc;       /* image to start an .m3u on, -1 = the core's choice */
 	bool          dualshock;  /* a DualShock in port 0, not the plain pad (ADR-0050) */
+	bool          analog;     /* the plain pad for a core that reads the stick: not the d-pad too (ADR-0050) */
 	long          limit;
 	int           mode;
 	diatom_filter filter;
@@ -658,6 +659,7 @@ static void usage(void)
 		"              [--firmware <name>]  required in --system, checked first\n"
 		"              [--disc <n>]         multi-disc content: start on image n (0-based)\n"
 		"              [--pad dualshock]    PlayStation: a DualShock in port 1, ADR-0050\n"
+		"              [--pad analog]       N64, Dreamcast, PSP: the stick is not the d-pad too\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
 		"              [--shots <dir>]     the screenshot hotkey's folder, made if missing\n"
 		"              [--socket <path>]   launcher protocol, ADR-0009\n"
@@ -1476,7 +1478,9 @@ static uint32_t hotkey_chord(uint32_t buttons, uint32_t prev, const diatom_sessi
 				diatom_proto_send("TOGGLE\tname=stylusmode\ton=%d", sty_toggle() ? 1 : 0);
 			break;
 		case HK_DPADSTICK:
-			if (pressed & bit) {
+			/* Only for a core that reads the stick: on a plain PlayStation
+			 * pad it would take the d-pad and give nothing. */
+			if ((pressed & bit) && (sn->analog || sn->dualshock)) {
 				dps_toggle();
 				diatom_proto_send("TOGGLE\tname=dpadstick\ton=%d", dps_on() ? 1 : 0);
 			}
@@ -2226,6 +2230,7 @@ static int run_session_inner(const diatom_session *sn)
 	 * resident and the last game's pad must not stay in the port. */
 	g_core->controller_type = sn->dualshock ? DIATOM_PAD_DUALSHOCK : RETRO_DEVICE_JOYPAD;
 	g_core->set_controller_port_device(0, g_core->controller_type);
+	diatom_env_analog(sn->analog);
 
 	/* SRAM first: it is the game's own data and is not optional. A state, if
 	 * the launcher asked for one, is layered on top - and a state that fails
@@ -3310,7 +3315,7 @@ int main(int argc, char **argv)
 	diatom_filter start_filter;
 	long limit = 0;
 	int i, start_mode = -1, console = 0, disc = -1;
-	bool dualshock = false;
+	bool dualshock = false, analog = false;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--core") && i + 1 < argc) core_path = argv[++i];
@@ -3336,8 +3341,10 @@ int main(int argc, char **argv)
 			console = (int)strtol(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--disc") && i + 1 < argc)
 			disc = (int)strtol(argv[++i], NULL, 10);
-		else if (!strcmp(argv[i], "--pad") && i + 1 < argc)
+		else if (!strcmp(argv[i], "--pad") && i + 1 < argc) {
 			dualshock = !strcmp(argv[++i], "dualshock");
+			analog    = !strcmp(argv[i], "analog");
+		}
 		else if (!strcmp(argv[i], "--tap-audio") && i + 1 < argc) tap = argv[++i];
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc) sock = argv[++i];
 		else if (!strcmp(argv[i], "--cores") && i + 1 < argc) cores_dir = argv[++i];
@@ -3509,6 +3516,7 @@ int main(int argc, char **argv)
 			sn.console    = m.console;
 			sn.disc       = m.disc;
 			sn.dualshock  = m.dualshock;
+			sn.analog     = m.analog;
 			sn.mode   = start_mode;
 			sn.filter = start_filter;
 			/* The game's own mode from its first frame. Sent after RUN, as
@@ -3568,7 +3576,7 @@ int main(int argc, char **argv)
 			.core = core_path, .rom = rom_path, .shot = shot_path,
 			.state_load = state_load, .older = older, .state_exit = state_exit,
 			.preview = preview_path, .firmware = firmware, .shots = shots,
-			.cheevos = cheevos_path, .console = console, .disc = disc, .dualshock = dualshock,
+			.cheevos = cheevos_path, .console = console, .disc = disc, .dualshock = dualshock, .analog = analog,
 			.limit = limit, .mode = start_mode, .filter = start_filter,
 			.list_only = list_options,
 		};

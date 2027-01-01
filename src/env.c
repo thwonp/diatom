@@ -64,12 +64,17 @@ _Static_assert(DIATOM_BTN_SDOWN == DIATOM_BTN_SUP + 1 && DIATOM_BTN_SLEFT == DIA
                "the stick fold shifts four bits onto the d-pad's four");
 static bool dualshock(void) { return g_bound && g_bound->controller_type == DIATOM_PAD_DUALSHOCK; }
 
+/* RUN's pad=analog: a plain pad for a core that reads the stick itself. */
+static bool g_analog;
+void diatom_env_analog(bool on) { g_analog = on; }
+
 static uint32_t core_input(void)
 {
 	uint32_t s = diatom_port_input_state() & ~g_suppress;
 
-	/* A DualShock's stick is read as a stick, so it is not the d-pad too (ADR-0050). */
-	if (dualshock()) return s;
+	/* A stick read as a stick is not the d-pad too (ADR-0050): a Dreamcast
+	 * game saw both for one push (TortOS plorpos-6m3j). */
+	if (dualshock() || g_analog) return s;
 	return s | ((s >> DIATOM_BTN_SUP) & 0xFu);
 }
 
@@ -1045,8 +1050,9 @@ static int16_t cb_input_state(unsigned port, unsigned device,
 	if (port == 0 && device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
 		int16_t v[4] = { 0, 0, 0, 0 };
 
-		/* D-pad as Stick (dpadstick.h): the d-pad is the left stick. */
-		if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT && dps_on())
+		/* D-pad as Stick (dpadstick.h): the d-pad is the left stick, and a
+		 * real one still works while the d-pad is let go. */
+		if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT && dps_on() && (dps_axis(0) || dps_axis(1)))
 			return id <= RETRO_DEVICE_ID_ANALOG_Y ? dps_axis(id) : 0;
 
 		if (!diatom_port_sticks(&v[0], &v[1], &v[2], &v[3])) return 0;

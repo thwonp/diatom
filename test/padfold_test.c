@@ -107,6 +107,25 @@ int main(void)
 	g_pad = DIATOM_BIT(DIATOM_BTN_SLEFT);
 	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_LEFT) == 1, "and the stick is the d-pad again for the next game");
 
+	/* pad=analog (TortOS plorpos-6m3j): N64, Dreamcast, PSP on the plain pad. */
+	diatom_env_analog(true);
+	g_stick[0] = -30000;
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_LEFT) == 0, "analog: the stick is not the d-pad");
+	CHECK(axis(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) == -30000, "it is the stick");
+	g_pad = DIATOM_BIT(DIATOM_BTN_LEFT);
+	g_stick[0] = 0;
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_LEFT) == 1, "analog: the d-pad is the d-pad");
+	CHECK(axis(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) == 0, "and not the stick");
+	dps_toggle();
+	g_stick[0] = -30000;
+	CHECK(axis(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) == -30000, "D-pad as Stick on: a real stick still works");
+	dps_dirs(DPS_RIGHT);
+	CHECK(axis(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) > 32000, "the d-pad held wins");
+	dps_reset();
+	diatom_env_analog(false);
+	g_pad = DIATOM_BIT(DIATOM_BTN_SLEFT);
+	CHECK(joy(RETRO_DEVICE_ID_JOYPAD_LEFT) == 1, "and the next game's stick is the d-pad again");
+
 	printf(failures ? "padfold: %d FAILED\n" : "padfold: all pass\n", failures);
 	return failures != 0;
 }
