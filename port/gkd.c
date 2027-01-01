@@ -821,9 +821,6 @@ void diatom_port_core_name(const char *name)
 	g_fin.hold = name && !strncmp(name, "PokeDaisy", 9);
 #else
 	g_fin.hold = name && !strcmp(name, "PokeDaisy");
-	/* Three fingers are the launcher's MENU (TortOS plorpos-vnkw.2). Not on
-	 * the RG DS, whose stylus panel is not where that tap is read. */
-	g_fin.tap3 = true;
 #endif
 }
 
