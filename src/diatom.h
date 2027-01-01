@@ -244,6 +244,7 @@ typedef enum {
 	DIATOM_MSG_SETLEVEL,   /* set `lkind` to `index` of `count` positions */
 	DIATOM_MSG_DISPLAY,    /* report the display mode and filter */
 	DIATOM_MSG_SETDISPLAY, /* set them: `dmode`, `dfilter`, `shader`, `sfinal` */
+	DIATOM_MSG_SETBEZEL,   /* the bars' images, from the folder `path`; empty = black */
 	DIATOM_MSG_OVERLAY,    /* composite `path` over the game for `count` ms */
 	DIATOM_MSG_CHEEVOS,    /* report the achievement set and what has fired */
 	DIATOM_MSG_SETCHEEVOS, /* load a set from `path`; empty unloads */
@@ -308,6 +309,7 @@ typedef struct {
 	char save[1024];       /* RUN: this game's save dir; absent = --save */
 	char preview[1024];    /* RUN: BMP of the frame, on pause and on exit */
 	char exit_preview[1024]; /* RUN: exit_state's picture, beside a hotkey save (TortOS plorpos-rgds.43) */
+	char bezel[1024];      /* RUN: the folder SETBEZEL names, from the start (ADR-0055) */
 	char shots[512];       /* RUN: the screenshot hotkey's folder, made if missing */
 	/* Achievements, ADR-0026. `console` is a RetroAchievements console id and
 	 * is not optional for them: an RA address is an offset into a per-console
@@ -315,7 +317,7 @@ typedef struct {
 	char cheevos[1024];    /* RUN: a set to watch from the first frame */
 	char cheats[1024];     /* RUN: codes on from the start, plorpos-4a6l */
 	int  console;          /* RUN / SETCHEEVOS */
-	char path[1024];       /* SAVE / LOAD / SETCHEEVOS / SETCHEATS */
+	char path[1024];       /* SAVE / LOAD / SETCHEEVOS / SETCHEATS / SETBEZEL */
 	char key[80];          /* SETOPT */
 	char value[128];       /* SETOPT */
 	char end[8];           /* TYPE, with its text in `value` */

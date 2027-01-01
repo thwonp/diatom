@@ -748,6 +748,8 @@ bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linea
 
 static uint64_t       g_ov_until;
 
+void diatom_port_bezel(const uint32_t *xrgb) { gkdgl_bezel(xrgb, g_sw, g_sh); }
+
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms)
 {
 	int sw = 0, sh = 0;
