@@ -27,6 +27,7 @@
 #endif
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +68,11 @@ struct state_header {
 	char     magic[8];
 	uint32_t version;
 	uint32_t payload;
-	char     core_name[47];
+	char     core_name[42];
+	/* 1: sum is state_sum() of the file (TortOS plorpos-287p). The end of the
+	 * name too, so a Diatom from before it reads the state and passes it by. */
+	uint8_t  summed;
+	uint8_t  sum[4];
 	/* 1: made with a DualShock in the port (ADR-0050). The name's last byte,
 	 * zero in every older state: the plain pad. */
 	uint8_t  dualshock;
@@ -80,6 +85,7 @@ struct state_header {
 	char     core_version[32];
 };
 _Static_assert(sizeof(struct state_header) == 112, "the header on the card");
+_Static_assert(offsetof(struct state_header, dualshock) == 63, "and what older ones read in it");
 
 static char        g_sram_path[1024];  /* "" when the .srm is not ours; stays after the shutdown, for the exit state */
 static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
@@ -821,6 +827,19 @@ static uint64_t fnv(uint64_t h, const uint8_t *b, size_t n)
 	return h;
 }
 
+/* A state as it lies on the card, its header (but for the sum) and the `n` bytes after it. A core may take a damaged
+ * state and go on in a broken game, or refuse it, and then it was kept like a whole one (TortOS plorpos-287p). */
+static void state_sum(struct state_header h, const uint8_t *b, size_t n, uint8_t out[4])
+{
+	uint64_t x;
+	uint32_t v;
+
+	memset(h.sum, 0, sizeof h.sum);
+	x = fnv(fnv(FNV_START, (const uint8_t *)&h, sizeof h), b, n);
+	v = (uint32_t)(x ^ x >> 32);
+	memcpy(out, &v, 4);
+}
+
 /* Of the file on the card. False when there is none. */
 static bool srm_hash(uint8_t out[8])
 {
@@ -1048,10 +1067,22 @@ static struct { char path[1088]; uint8_t *buf; size_t total, payload; bool aside
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
+/* Summed here and not in state_build(): an exit's is on its thread, where nobody waits for it. */
+static bool state_write(const char *path, uint8_t *buf, size_t total)
+{
+	struct state_header h;
+
+	memcpy(&h, buf, sizeof h);
+	h.summed = 1;
+	state_sum(h, buf + sizeof h, total - sizeof h, h.sum);
+	memcpy(buf, &h, sizeof h);
+	return write_atomic(path, buf, total);
+}
+
 static void *lazy_write(void *arg)
 {
 	(void)arg;
-	if (write_atomic(g_lz.path, g_lz.buf, g_lz.total)) {
+	if (state_write(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
 		if (g_lz.play[0]) unlink(g_lz.play);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
@@ -1144,7 +1175,7 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	diatom_state_wait();
 	if (!(buf = state_build(c, &total, &payload))) return false;
 	aside = kept_aside(path);
-	ok = write_atomic(path, buf, total);
+	ok = state_write(path, buf, total);
 	free(buf);
 	state_mem_back();
 	if (!ok && aside) kept_undo(path);
@@ -1530,6 +1561,16 @@ static void pad_fit(diatom_core *c, const struct state_header *h)
 	c->set_controller_port_device(0, c->controller_type);
 }
 
+/* True too for one from before the sum. */
+static bool state_whole(const struct state_header *h, const uint8_t *b, size_t n)
+{
+	uint8_t sum[4];
+
+	if (h->summed != 1) return true;
+	state_sum(*h, b, n, sum);
+	return !memcmp(sum, h->sum, 4);
+}
+
 /* *tell: the player should hear that an older version's state did not load. */
 static int state_load_file(diatom_core *c, const char *path, bool *tell)
 {
@@ -1605,7 +1646,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	if (h.version == STATE_VERSION) {
 		if (zn > 0 && zn <= LZ4_MAX_INPUT_SIZE &&
 		    fseek(f, (long)sizeof h, SEEK_SET) == 0 && (z = malloc((size_t)zn)) &&
-		    fread(z, 1, (size_t)zn, f) == (size_t)zn &&
+		    fread(z, 1, (size_t)zn, f) == (size_t)zn && state_whole(&h, z, (size_t)zn) &&
 		    h.payload <= (uint32_t)INT32_MAX &&
 		    LZ4_decompress_safe((const char *)z, (char *)buf, (int)zn,
 		                        (int)h.payload) == (int)h.payload)
@@ -1615,7 +1656,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		free(z);
 	} else
 		ok = fseek(f, (long)sizeof h, SEEK_SET) == 0 &&
-		     fread(buf, 1, h.payload, f) == h.payload;
+		     fread(buf, 1, h.payload, f) == h.payload && state_whole(&h, buf, h.payload);
 	fclose(f);
 	if (!ok) {
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);

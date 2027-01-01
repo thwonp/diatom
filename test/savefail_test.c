@@ -68,7 +68,9 @@ static bool   c_unser(const void *d, size_t n)
 	memcpy(&g_m, d, n);
 	return true;
 }
+static void   c_pad(unsigned port, unsigned dev) { (void)port; (void)dev; }
 static diatom_core g_core = {
+	.set_controller_port_device = c_pad,
 	.get_memory_data = c_data, .get_memory_size = c_msize, .get_system_info = c_info,
 	.serialize_size = c_size, .serialize = c_ser, .unserialize = c_unser,
 };
@@ -203,6 +205,90 @@ static void test_ahead(void)
 	CHECK(get(g_rtc) == 9 && access(ahead, F_OK) == 0, "ahead: written at the exit, the old one kept");
 }
 
+/* The sum in a state's header (TortOS plorpos-287p), at 59-62, with a 1 before it. */
+#define SUMMED 58
+#define HEAD   112
+static size_t g_len;
+static uint8_t g_file[4096];
+
+static void state_read(void) { FILE *f = fopen(g_state, "rb"); g_len = f ? fread(g_file, 1, sizeof g_file, f) : 0; if (f) fclose(f); }
+static void state_put(void) { FILE *f = fopen(g_state, "wb"); if (f) { fwrite(g_file, 1, g_len, f); fclose(f); } }
+static bool load(void) { g_loads = 0; return diatom_state_load(&g_core, g_state); }
+
+static void sum_put(void)
+{
+	uint64_t x = 0xcbf29ce484222325ull;
+
+	g_file[SUMMED] = 1;
+	memset(g_file + SUMMED + 1, 0, 4);
+	for (size_t i = 0; i < g_len; i++) x = (x ^ g_file[i]) * 0x100000001b3ull;
+	x ^= x >> 32;
+	for (int i = 0; i < 4; i++) g_file[SUMMED + 1 + i] = (uint8_t)(x >> 8 * i);
+}
+
+static void test_damaged(void)
+{
+	uint8_t good[sizeof g_file], sum[4];
+	int     taken = 0, was = 0;
+	size_t  i, n;
+
+	start();
+	for (i = 0; i < sizeof g_m.ram; i++) g_m.ram[i] = (uint8_t)(i * i);     /* so that LZ4 leaves some of it as it is */
+	CHECK(diatom_state_save(&g_core, g_state), "damaged: a state");
+	state_read();
+	n = g_len;
+	memcpy(good, g_file, n);
+	memcpy(sum, g_file + SUMMED + 1, 4);
+	sum_put();
+	CHECK(n > HEAD && good[SUMMED] == 1 && !memcmp(sum, g_file + SUMMED + 1, 4), "damaged: the sum is in the header");
+	CHECK(!strcmp((char *)good + 16, "Fake") && !strcmp((char *)good + 80, "1"), "damaged: and an older Diatom reads that header as it did");
+	CHECK(load(), "damaged: not this one");
+
+	for (i = 0; i < n; i++) {
+		if (i == SUMMED) continue;                  /* without its mark it is an old state: whole, and it loads */
+		for (int bit = 0; bit < 8; bit++) {
+			memcpy(g_file, good, n);
+			g_file[i] ^= (uint8_t)(1 << bit);
+			state_put();
+			taken += load() || g_loads;
+		}
+		unlink(g_kept);
+	}
+	CHECK(taken == 0, "damaged: one bit wrong anywhere, and the core never sees it");
+
+	/* states from before the sum */
+	memcpy(g_file, good, n);
+	memset(g_file + SUMMED, 0, 5);
+	state_put();
+	CHECK(load(), "old: loads as ever");
+	for (i = HEAD; i < n; i++) {
+		g_file[i] ^= 1; state_put(); was += load(); g_file[i] ^= 1;
+	}
+	CHECK(was > 0, "old: and damage in one can go unseen, so the test above means something");
+
+	/* raw, as written when there is no memory for LZ4 */
+	memcpy(g_file, good, HEAD);
+	g_file[8] = 1;
+	memcpy(g_file + HEAD, &g_m, sizeof g_m);
+	g_len = HEAD + sizeof g_m;
+	sum_put(); state_put();
+	CHECK(load(), "raw: loads");
+	g_file[HEAD + 70] ^= 1; state_put();
+	CHECK(!load() && !g_loads, "raw: a damaged one does not");
+
+	/* a good kept one, and a damaged one in the slot: the kept one comes back, and nothing damaged takes its place */
+	memcpy(g_file, good, n); g_len = n; state_put();
+	rename(g_state, g_kept);
+	g_file[n - 1] ^= 1; state_put();
+	g_refuse_all = true;
+	CHECK(!load() && g_loads == 1, "kept: only the whole one is tried");
+	g_refuse_all = false;
+	CHECK(diatom_state_save(&g_core, g_state), "kept: the next save");
+	{ FILE *f = fopen(g_kept, "rb"); g_len = f ? fread(g_file, 1, sizeof g_file, f) : 0; if (f) fclose(f); }
+	CHECK(g_len == n && !memcmp(g_file, good, n), "kept: still the good one");
+	diatom_save_shutdown();
+}
+
 int main(void)
 {
 	const char *tmp = getenv("TMPDIR");
@@ -218,6 +304,7 @@ int main(void)
 	test_card(&g_bad_close);
 	test_refused();
 	test_ahead();
+	test_damaged();
 
 	{ char cmd[240]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir); if (system(cmd)) {} }
 	if (failures) { printf("savefail: %d FAILED\n", failures); return 1; }
