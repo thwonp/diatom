@@ -9,6 +9,6 @@ void diatom_bezel_dir(const char *dir);
 
 /* Give the port the art for where this picture leaves bars, fitted round it, or
  * none: when there is no art, or no bar. An empty `pic` is none too. Does nothing
- * when neither this nor the folder changed. */
-void diatom_bezel_pick(int sw, int sh, diatom_rect pic);
+ * when neither this nor the folder changed. True when there is art now. */
+bool diatom_bezel_pick(int sw, int sh, diatom_rect pic);
 #endif

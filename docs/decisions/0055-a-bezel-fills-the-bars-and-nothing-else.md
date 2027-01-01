@@ -50,7 +50,11 @@ are painted once it is painted there instead of black, and whatever wipes part
 of a bar puts it back. Where GL draws the whole surface each frame it is an
 opaque quad under the picture, and no quad when there is none.
 
-No DS layout has one, and no mode without a bar.
+A DS layout's picture is the box around the screens it draws, and what is unused
+inside it stays black. Where Diatom composes the layout itself (Focus, Overlay),
+the port gets only the box's part of that frame while a bezel is up, all of it
+otherwise. `rect=` is the same either way. None on the RG DS while each screen has
+a panel of its own, and none in a mode without a bar.
 
 ## Consequences
 

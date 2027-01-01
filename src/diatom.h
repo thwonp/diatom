@@ -489,6 +489,12 @@ void diatom_ds_focus_rects(int surf_w, int surf_h, bool top_focus,
 bool diatom_ds_rects(diatom_scale_mode mode, int src_w, int src_h,
                      int surf_w, int surf_h, diatom_fill fill,
                      diatom_rect *top, diatom_rect *bot);
+/* The box around the screens a layout draws of a stacked DS frame, for the bars
+ * outside it (ADR-0055). `split`: the port draws diatom_ds_rects' two rects; `dst`:
+ * where the frame, or its one screen, goes when it is drawn as one picture. */
+diatom_rect diatom_ds_box(diatom_scale_mode mode, int src_w, int src_h,
+                          int surf_w, int surf_h, diatom_fill fill,
+                          bool split, diatom_rect dst);
 
 /* Mode and filter are independent axes, cycled independently on device. They
  * were briefly modeled as a flat list of (mode, filter) presets on the
