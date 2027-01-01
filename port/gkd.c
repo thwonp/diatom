@@ -1143,6 +1143,9 @@ static const struct { int code; int btn; } padmap[] = {
 	 * via g_home - what turns the volume keys into brightness keys. */
 	{ BTN_TRIGGER_HAPPY1, DIATOM_BTN_HOTKEY },
 	{ BTN_THUMBL,     DIATOM_BTN_L3     },
+#if defined(DIATOM_PORT_RGDS)
+	{ BTN_THUMBR,     DIATOM_BTN_R3     },   /* its second stick (TortOS plorpos-gkd.95) */
+#endif
 };
 #endif
 
@@ -1153,9 +1156,10 @@ static const struct { int code; int btn; } padmap[] = {
 
 static uint32_t g_pad_buttons;
 static int g_stick_x, g_stick_y;
+static int g_stick_rx, g_stick_ry;   /* the RG DS's right stick; 0 elsewhere */
 
 #if defined(DIATOM_PORT_RGDS)
-/* The RG DS's stick, 0..255 around 128, onto the GKD's -900..899. */
+/* The RG DS's sticks, 0..255 around 128, onto the GKD's -900..899. */
 #define STICK_RAW(v) (((v) - 128) * 7)
 /* Its d-pad, one hat axis at a time: x is ABS_HAT0X (left/right) or not
  * (up/down); negative is left and up. */
@@ -1197,19 +1201,26 @@ static void home_read(void)
 #define STICK_RAW(v) (v)
 #endif
 
-/* The GKD's one stick, scaled from its +-900 to the libretro range, for a core
- * that reads it (diatom_port_sticks). The Rotate has none to offer. */
+#if !defined(DIATOM_PORT_ROTATE)
+static int16_t stick_scale(int v)
+{
+	v = v * 32767 / 900;
+	return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+#endif
+
+/* The sticks, scaled from +-900 to the libretro range, for a core that reads
+ * them (diatom_port_sticks): the GKD has one, the RG DS two, the Rotate none. */
 bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
 {
 #if defined(DIATOM_PORT_ROTATE)
 	(void)lx; (void)ly; (void)rx; (void)ry;
 	return false;
 #else
-	int x = g_stick_x * 32767 / 900, y = g_stick_y * 32767 / 900;
-
-	*lx = (int16_t)(x < -32768 ? -32768 : x > 32767 ? 32767 : x);
-	*ly = (int16_t)(y < -32768 ? -32768 : y > 32767 ? 32767 : y);
-	*rx = *ry = 0;
+	*lx = stick_scale(g_stick_x);
+	*ly = stick_scale(g_stick_y);
+	*rx = stick_scale(g_stick_rx);
+	*ry = stick_scale(g_stick_ry);
 	return true;
 #endif
 }
@@ -1269,6 +1280,8 @@ static void pad_resync(void)
 	if (ioctl(g_pad_fd, EVIOCGABS(ABS_X), &abs) >= 0) g_stick_x = STICK_RAW(abs.value);
 	if (ioctl(g_pad_fd, EVIOCGABS(ABS_Y), &abs) >= 0) g_stick_y = STICK_RAW(abs.value);
 #if defined(DIATOM_PORT_RGDS)
+	if (ioctl(g_pad_fd, EVIOCGABS(ABS_RX), &abs) >= 0) g_stick_rx = STICK_RAW(abs.value);
+	if (ioctl(g_pad_fd, EVIOCGABS(ABS_RY), &abs) >= 0) g_stick_ry = STICK_RAW(abs.value);
 	if (ioctl(g_pad_fd, EVIOCGABS(ABS_HAT0X), &abs) >= 0) hat_set(true, abs.value);
 	if (ioctl(g_pad_fd, EVIOCGABS(ABS_HAT0Y), &abs) >= 0) hat_set(false, abs.value);
 	if (ioctl(g_pad_fd, EVIOCGABS(ABS_Z), &abs) >= 0)  trigger_set(DIATOM_BTN_L2, abs.value);
@@ -1298,6 +1311,8 @@ static void pad_read(void)
 				if (ev[i].code == ABS_X) g_stick_x = STICK_RAW(ev[i].value);
 				if (ev[i].code == ABS_Y) g_stick_y = STICK_RAW(ev[i].value);
 #if defined(DIATOM_PORT_RGDS)
+				if (ev[i].code == ABS_RX) g_stick_rx = STICK_RAW(ev[i].value);
+				if (ev[i].code == ABS_RY) g_stick_ry = STICK_RAW(ev[i].value);
 				if (ev[i].code == ABS_HAT0X) hat_set(true, ev[i].value);
 				if (ev[i].code == ABS_HAT0Y) hat_set(false, ev[i].value);
 				if (ev[i].code == ABS_Z)  trigger_set(DIATOM_BTN_L2, ev[i].value);
