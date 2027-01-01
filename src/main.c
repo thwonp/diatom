@@ -2636,7 +2636,9 @@ static int run_session_inner(const diatom_session *sn)
 			if (fs) { fs_run++; skipped++; present_frame(false); }
 #endif
 			else {
-				fs_run = 0;
+				/* Not on a dupe: a 30 fps core's would reset the cap each time, and a high pres_est_us then
+				 * skips every new frame for good. */
+				if (g_frame_fresh) fs_run = 0;
 				present_frame(g_frame_fresh);
 #if defined(DIATOM_PORT_PACED) && defined(DIATOM_PORT_FRAMESKIP)
 				if (g_frame_fresh && diatom_port_blit_us())
