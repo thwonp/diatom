@@ -680,12 +680,9 @@ Two amendments ADR-0007 makes to the table above:
       Vulkan: ParaLLEl-RDP misses 60 fps even at 1x while GlideN64 does 168-196.
       Options and numbers are in bead plorpos-gkd.15.2; PSX ships on
       pcsx_rearmed's software 2x meanwhile. Trigger: N64, or PSX above 2x.
-- [ ] **[LATER]** Shaders/overlays - **a one-word decision waiting on taste,
-      not on facts.** The facts: UI belongs to the launcher
-      ([ADR-0009](decisions/0009-launcher-protocol.md)); the on-screen overlay
-      built for the mode comparison was deleted the day it stopped earning its
-      place; and the blit work left ~11.3 ms spare per frame on NES, so the
-      headroom exists. Nothing needs it and nothing blocks on it.
+- [x] **[LATER]** Shaders/overlays → shaders are
+      **[ADR-0041](decisions/0041-shader-chains-are-sent-not-named.md)**, and art
+      in the bars is **[ADR-0055](decisions/0055-a-bezel-fills-the-bars-and-nothing-else.md)**.
 
 ---
 

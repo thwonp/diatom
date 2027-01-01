@@ -29,6 +29,7 @@
 #include <sys/prctl.h>   /* the thread's name, on_crash */
 #endif
 
+#include "bezel.h"
 #include "cheats.h"
 #include "cheevos.h"
 #include "diatom.h"
@@ -65,6 +66,7 @@ typedef struct diatom_session {
 	const char   *older;      /* a free slot for state_load if the save is newer; NULL = load it regardless */
 	const char   *preview;    /* BMP of the frame, written on pause and exit */
 	const char   *exit_preview; /* state_exit's picture: a save hotkey writes it too (TortOS plorpos-rgds.43) */
+	const char   *bezel;      /* the bars' images, a folder; NULL or empty is none */
 	const char   *shots;      /* the screenshot hotkey's folder, plorpos-gkd.86.2 */
 	const char   *firmware;   /* what the launcher says this content needs */
 	const char   *cheevos;    /* an achievement set to watch, ADR-0026 */
@@ -689,6 +691,7 @@ static void usage(void)
 		"              [--pad dualshock]    PlayStation: a DualShock in port 1, ADR-0050\n"
 		"              [--pad analog]       N64, Dreamcast, PSP: the stick is not the d-pad too\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
+		"              [--bezel <dir>]     images for the black bars, ADR-0055\n"
 		"              [--shots <dir>]     the screenshot hotkey's folder, made if missing\n"
 		"              [--socket <path>]   launcher protocol, ADR-0009\n"
 		"              [--cores <dir>]     map every core there before listening\n"
@@ -975,6 +978,8 @@ static void apply_display(int mode, diatom_filter filter)
 	    && (diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP
 	        || diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM))
 		g_dst = diatom_ds_big_rect(g_caps.surface_w, g_caps.surface_h, g_ds_fill);
+	diatom_bezel_pick(g_caps.surface_w, g_caps.surface_h,
+	                  ds_stacked() ? (diatom_rect){ 0, 0, 0, 0 } : g_dst);
 	/* Stylus Mode follows the bottom screen being the one shown alone. */
 	sty_screen((diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM
 	            || diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP_FOCUS
@@ -2023,6 +2028,10 @@ static bool state_plane_msg(const diatom_msg *m)
 		apply_display(g_mode, g_filter);
 		return true;
 	case DIATOM_MSG_SETDISPLAY: display_set(m); return true;
+	case DIATOM_MSG_SETBEZEL:   /* answered with DISPLAY, as SETDISPLAY is */
+		diatom_bezel_dir(m->path);
+		apply_display(g_mode, g_filter);
+		return true;
 	case DIATOM_MSG_OVERLAY:
 		/* Not on the state plane's query/write shape, because there is no
 		 * state to query: it is a thing that happens and then stops. The
@@ -2383,6 +2392,7 @@ static int run_session_inner(const diatom_session *sn)
 	g_base_w      = (int)av.geometry.base_width;
 	g_base_h      = (int)av.geometry.base_height;
 	g_base_aspect = (double)av.geometry.aspect_ratio;
+	diatom_bezel_dir(sn->bezel);
 	apply_display(sn->mode, sn->filter);
 	locked_at = 0;
 
@@ -3386,12 +3396,20 @@ static bool fault_handlers_stacked(void)
 	return sa.sa_handler != first;
 }
 
+static void bezel_none(void)
+{
+	diatom_bezel_dir(NULL);
+	diatom_bezel_pick(0, 0, (diatom_rect){ 0, 0, 0, 0 });
+}
+
 static int run_session(const diatom_session *sn)
 {
 	int rc;
 
 	g_phase = PHASE_LOADING;
+	bezel_none();
 	rc = run_session_inner(sn);
+	bezel_none();
 	g_phase = PHASE_IDLE;
 #ifdef __GLIBC__
 	/* Hand the session's freed memory - the rewind ring above all - back to
@@ -3415,7 +3433,7 @@ int main(int argc, char **argv)
 	 * and is the only thing that has made this loop miss a frame. */
 	const char *display = "stretch", *filter = "nearest";
 	const char *state_load = NULL, *older = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
-	const char *shots = NULL;
+	const char *shots = NULL, *bezel = NULL;
 	const char *preview_path = NULL, *cheevos_path = NULL, *cheats_path = NULL;
 	const char *sock = getenv("DIATOM_SOCKET");
 	const char *cores_dir = NULL, *shader = NULL;
@@ -3439,6 +3457,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--older-state") && i + 1 < argc) older = argv[++i];
 		else if (!strcmp(argv[i], "--state-on-exit") && i + 1 < argc) state_exit = argv[++i];
 		else if (!strcmp(argv[i], "--preview-on-exit") && i + 1 < argc) preview_path = argv[++i];
+		else if (!strcmp(argv[i], "--bezel") && i + 1 < argc) bezel = argv[++i];
 		else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots = argv[++i];
 		else if (!strcmp(argv[i], "--firmware") && i + 1 < argc) firmware = argv[++i];
 		/* ADR-0026. Present on the command line as well as the protocol so a
@@ -3620,6 +3639,7 @@ int main(int argc, char **argv)
 			g_policy.save_dir = g_run_save;
 			sn.preview    = m.preview[0]    ? m.preview    : NULL;
 			sn.exit_preview = m.exit_preview[0] ? m.exit_preview : NULL;
+			sn.bezel      = m.bezel;
 			sn.shots      = m.shots[0]      ? m.shots      : NULL;
 			sn.cheevos    = m.cheevos[0]    ? m.cheevos    : NULL;
 			sn.cheats     = m.cheats[0]     ? m.cheats     : NULL;
@@ -3685,7 +3705,7 @@ int main(int argc, char **argv)
 		diatom_session sn = {
 			.core = core_path, .rom = rom_path, .shot = shot_path,
 			.state_load = state_load, .older = older, .state_exit = state_exit,
-			.preview = preview_path, .firmware = firmware, .shots = shots,
+			.preview = preview_path, .firmware = firmware, .shots = shots, .bezel = bezel,
 			.cheevos = cheevos_path, .cheats = cheats_path, .console = console, .disc = disc, .dualshock = dualshock, .analog = analog,
 			.limit = limit, .mode = start_mode, .filter = start_filter,
 			.list_only = list_options,

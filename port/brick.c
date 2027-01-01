@@ -606,6 +606,22 @@ static void bright_nudge(int dir)
 	osd_show(1, g_bright, BRIGHT_LEVELS);
 }
 
+static const uint32_t *g_bezel;      /* diatom_port_bezel's image, or NULL */
+static bool g_bezel_due[FB_PAGES];   /* the launcher may have drawn over this page's */
+
+/* A pixel outside the picture: black, or the bezel's. */
+static inline uint32_t bar_px(int x, int y)
+{
+	uint32_t c;
+
+	if (!g_bezel) return g_opaque;
+	c = g_bezel[(size_t)y * (size_t)g_vinfo.xres + (size_t)x];
+	return g_opaque | (c >> 16 & 0xff) << g_vinfo.red.offset | (c >> 8 & 0xff) << g_vinfo.green.offset
+	       | (c & 0xff) << g_vinfo.blue.offset;
+}
+
+static void clear_gain_bar(uint8_t *base, diatom_rect dst);
+
 /* The one indicator, matching what the device UI draws so volume reads the same
  * in a game as on the shelf: a scrim across the very top with a 6px bar in it.
  * No glyph, no number - you know which button you just pressed.
@@ -629,6 +645,8 @@ static void draw_gain_bar(uint8_t *base)
 	         : (W * g_osd_level) / g_osd_max;
 	int y, x;
 
+	/* The scrim halves what is there, which must not be the last frame's scrim. */
+	if (g_bezel) clear_gain_bar(base, g_map_dst);
 	for (y = 0; y < pad * 2 + bar; y++) {
 		uint32_t *row = (uint32_t *)(base + (size_t)y * g_finfo.line_length);
 		for (x = 0; x < W; x++) {
@@ -651,8 +669,7 @@ static void draw_gain_bar(uint8_t *base)
 
 /* Put back what the bar covered, for the part of the band the picture does not
  * reach. Inside dst the blit has already redrawn it this frame; outside dst
- * nothing ever will, which is the whole bug. Black, because that is what the
- * margin around a picture is. */
+ * nothing ever will, which is the whole bug. */
 static void clear_gain_bar(uint8_t *base, diatom_rect dst)
 {
 	const int pad = 3, bar = 6, band = pad * 2 + bar;
@@ -667,7 +684,7 @@ static void clear_gain_bar(uint8_t *base, diatom_rect dst)
 
 		for (x = 0; x < W; x++) {
 			if (covered && x >= x0 && x < x1) continue;   /* the blit's */
-			row[x] = g_opaque;
+			row[x] = bar_px(x, y);
 		}
 	}
 }
@@ -821,7 +838,7 @@ static void draw_overlay(uint8_t *base)
  * be a different size. */
 static diatom_rect g_ov_painted[FB_PAGES];
 
-/* Black wherever `r` lies outside the picture. Inside it, the next blit has
+/* The bars again wherever `r` lies outside the picture. Inside it, the next blit has
  * already redrawn it. Writes only - the page is never read. */
 static void clear_overlay(uint8_t *base, diatom_rect r, diatom_rect dst)
 {
@@ -833,7 +850,7 @@ static void clear_overlay(uint8_t *base, diatom_rect r, diatom_rect dst)
 
 		for (x = r.x; x < r.x + r.w; x++) {
 			if (covered && x >= dst.x && x < dst.x + dst.w) continue;
-			row[x] = g_opaque;
+			row[x] = bar_px(x, y);
 		}
 	}
 }
@@ -1574,6 +1591,13 @@ void diatom_port_audio_get(char *out, size_t cap)
 	if (out && cap) snprintf(out, cap, "%s", g_audio_dev);
 }
 
+void diatom_port_bezel(const uint32_t *xrgb)
+{
+	g_bezel = xrgb;
+	g_map_valid = false;   /* the next frame paints the bars, as after a mode change */
+	gkdgl_bezel(xrgb, (int)g_vinfo.xres, (int)g_vinfo.yres);
+}
+
 bool diatom_port_init(diatom_port_caps *out)
 {
 	bool recycled;
@@ -2138,16 +2162,18 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 	/* The cache is per-frame: the source buffer is rewritten every time. */
 	g_rc_row[0] = g_rc_row[1] = -1;
 
-	/* Under a notice, keep what is drawn: see g_ov_under. Black where the
+	/* Under a notice, keep what is drawn: see g_ov_under. The bars where the
 	 * picture does not reach, as the page is there. */
 	under = g_ov_live && g_ov_under && g_ov && ov_x0() >= 0 && ov_y0() >= 0 &&
 	        (int)g_vinfo.xres <= UNDER_ROW_MAX;
 	if (under) {
-		size_t i, n = (size_t)g_ov_w * (size_t)g_ov_h;
+		uint32_t *u = g_ov_under;
+		int i, j;
 
 		uy0 = ov_y0();
 		ux0 = ov_x0();
-		for (i = 0; i < n; i++) g_ov_under[i] = opaque;
+		for (i = 0; i < g_ov_h; i++)
+			for (j = 0; j < g_ov_w; j++) *u++ = bar_px(ux0 + j, uy0 + i);
 	}
 
 	/* A whole-factor upscale maps several output rows to one source row. That row is built once in ordinary memory
@@ -2226,12 +2252,29 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 #undef PACK
 }
 
-/* Wipe every page to opaque black. Needed when the rect shrinks, or the
+/* One page's bars. Where the picture goes the image is black. */
+static void bezel_page(int page)
+{
+	int x, y;
+
+	for (y = 0; y < (int)g_vinfo.yres; y++) {
+		uint32_t *row = (uint32_t *)(page_base(page) + (size_t)y * g_finfo.line_length);
+
+		for (x = 0; x < (int)g_vinfo.xres; x++) row[x] = bar_px(x, y);
+	}
+	g_bezel_due[page] = false;
+}
+
+/* Wipe every page to opaque black, or to the bezel. Needed when the rect shrinks, or the
  * previous mode's picture stays framing the new one. */
 static void clear_pages(void)
 {
 	uint32_t *p = (uint32_t *)g_fb;
 	size_t n = g_fb_size / sizeof *p, i;
+	if (g_bezel) {
+		for (i = 0; i < (size_t)g_pages; i++) bezel_page((int)i);
+		return;
+	}
 	for (i = 0; i < n; i++) p[i] = g_opaque;
 }
 
@@ -2358,7 +2401,12 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	/* A run's first frame: since the last stop, or since a recycle's init,
 	 * the launcher has panned its own pages 0 and 1, so the page on glass is
 	 * read here and never drawn into (TortOS plorpos-0spp.1.9). */
-	if (!g_presented) gl_sync_front();
+	if (!g_presented) {
+		gl_sync_front();
+		/* Its menu, and the black it leaves for us, cover the bezel. */
+		if (g_bezel && !rect_changed)
+			for (page = 0; page < g_pages; page++) g_bezel_due[page] = true;
+	}
 
 	/* Pick a page holding no role. If every page is spoken for - the panel is
 	 * consuming slower than the core produces - steal the pending one: the
@@ -2384,6 +2432,11 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 
 	if (g_present_debug) t0 = diatom_port_now_us();
 
+	if (g_bezel && g_bezel_due[page]) {
+		bezel_page(page);
+		g_osd_painted[page] = false;
+		g_ov_painted[page].w = 0;
+	}
 	blit(page_base(page), src, w, h, pitch, fmt, dst, inset);
 	/* Painted, or unpainted. A page keeps whatever was last written outside
 	 * dst, so the bar has to be taken off the same page it was put on - and

@@ -46,7 +46,7 @@ PORT_EXTRA_rotate := port/gkd_gl.c
 # The RG DS runs ROCKNIX as the GKD does: the same port file.
 PORT_SRC_rgds    := port/gkd.c
 PORT_EXTRA_rgds  := port/gkd_gl.c
-SRC   := src/main.c src/cheats.c src/pokes.c src/cheevos.c src/core.c src/env.c src/scale.c src/audio.c src/save.c src/proto.c src/options.c src/zip.c src/rewind.c src/hotkeys.c src/stylus.c src/dpadstick.c src/shot.c $(or $(PORT_SRC_$(PORT)),port/$(PORT).c) $(PORT_EXTRA_$(PORT))
+SRC   := src/main.c src/cheats.c src/pokes.c src/cheevos.c src/core.c src/env.c src/scale.c src/audio.c src/save.c src/proto.c src/options.c src/zip.c src/rewind.c src/hotkeys.c src/stylus.c src/dpadstick.c src/shot.c src/bezel.c $(or $(PORT_SRC_$(PORT)),port/$(PORT).c) $(PORT_EXTRA_$(PORT))
 OBJ   := $(SRC:%.c=$(BUILD)/%.o)
 BIN   := $(BUILD)/diatom
 CONFORM := $(BUILD)/diatom-conform
@@ -433,7 +433,7 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-cheats check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2 check-padfold check-savefail check-outgate check-jacktop check-gkdvol
+check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-cheats check-bezel check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2 check-padfold check-savefail check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
@@ -719,6 +719,11 @@ $(BUILD)/pokes-test: test/pokes_test.c src/pokes.c src/pokes.h
 	@mkdir -p $(BUILD)
 	$(CC) -std=gnu11 -Wall -Wextra -O1 -g $(SAN_AU) -fno-sanitize-recover=all \
 	      -Iinclude -Isrc -o $@ test/pokes_test.c src/pokes.c
+
+# Bezels: the files refused, the one picked per mode, and what is drawn (ADR-0055).
+check-bezel: $(BIN) $(STUB)
+	@python3 test/bezel.py
+.PHONY: check-bezel
 
 # The port's audio contract: falls back, is idempotent, and ALWAYS returns.
 # The last one is the reason this exists - a close that joins a stuck audio
