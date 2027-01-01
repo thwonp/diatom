@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* Bezels (ADR-0055): picks the art for where the bars are and scales it so that its
- * window lands on the picture. Once per picture rect; the port keeps the result. */
+/* Bezels (ADR-0055): picks the art for where the bars are and scales it: a logo into
+ * the middle of each bar, or a frame round the picture. Once per picture rect; the
+ * port keeps the result. */
 #include "bezel.h"
 
 #include <math.h>
@@ -137,80 +138,124 @@ static void across(uint32_t *d, const uint32_t *s, const tap *t, int x0, int x1)
 	}
 }
 
-/* `a` over the whole panel, black where the picture goes. NULL: no memory. */
-static uint32_t *fit(const art *a, int sw, int sh, diatom_rect pic)
+/* The panel's pixels from x0, y0 up to x1, y1, as the two axes say. */
+static bool draw(uint32_t *out, int sw, const art *a, const tap *tx, const tap *ty,
+                 int x0, int y0, int x1, int y1)
 {
-	const bool all = a->win.w == 0 || a->win.h == 0;
-	const diatom_rect to = all ? (diatom_rect){ 0, 0, sw, sh } : pic;
-	const diatom_rect win = all ? (diatom_rect){ 0, 0, a->w, a->h } : a->win;
-	const int left = pic.x > 0 ? pic.x : 0, right = pic.x + pic.w < sw ? pic.x + pic.w : sw;
 	const size_t row = (size_t)sw * 3;
-	tap *tx = taps(sw, to.x, to.w, a->w, win.x, win.w);
-	tap *ty = taps(sh, to.y, to.h, a->h, win.y, win.h);
-	uint32_t *out = malloc((size_t)sw * (size_t)sh * sizeof *out);
-	uint32_t *sum = malloc(3 * row * sizeof *sum);
-	int have[2] = { -1, -1 };    /* art rows already at the panel's width, behind `sum`: */
-	bool full[2] = { false, false };     /* the next line needs the last one or two again */
-	int x, y, k, part;
+	uint32_t *sum;
+	int have[2] = { -1, -1 };    /* the art's rows at the panel's width, behind `sum`: the */
+	int x, y, k;                 /* next line needs the last one or two again */
 
-	if (!tx || !ty || !out || !sum) { free(out); out = NULL; }
-	for (y = 0; out && y < sh; y++) {
-		const bool beside = y >= pic.y && y < pic.y + pic.h;
-		/* Only the bars: the whole line, or what is left and right of the picture. */
-		const int from[2] = { 0, beside ? right : sw }, upto[2] = { beside ? left : sw, sw };
+	if (x0 >= x1 || y0 >= y1) return true;
+	sum = malloc(3 * row * sizeof *sum);
+	if (!sum) return false;
+	for (y = y0; y < y1; y++) {
 		uint32_t *o = out + (size_t)y * (size_t)sw;
 
-		for (x = 0; x < sw; x++) o[x] = 0xff000000u;
-		if (!ty[y].n) continue;
 		memset(sum, 0, row * sizeof *sum);
 		for (k = 0; k < ty[y].n; k++) {
 			const int r = ty[y].from + k, slot = r & 1;
 			const uint32_t w = ty[y].w[k];
 			uint32_t *h = sum + row * (size_t)(1 + slot);
-			const bool got = have[slot] == r && (full[slot] || beside);
 
-			for (part = 0; part < 2; part++) {
-				if (!got) across(h, a->px + (size_t)r * (size_t)a->w, tx, from[part], upto[part]);
-				for (x = from[part] * 3; x < upto[part] * 3; x++) sum[x] += h[x] * w;
-			}
-			if (!got) { have[slot] = r; full[slot] = !beside; }
+			if (have[slot] != r) across(h, a->px + (size_t)r * (size_t)a->w, tx, x0, x1);
+			have[slot] = r;
+			for (x = x0 * 3; x < x1 * 3; x++) sum[x] += h[x] * w;
 		}
-		for (part = 0; part < 2; part++)
-			for (x = from[part]; x < upto[part]; x++)
-				o[x] |= (sum[x * 3] + HALF) >> 24 << 16 | (sum[x * 3 + 1] + HALF) >> 24 << 8
-				        | (sum[x * 3 + 2] + HALF) >> 24;
+		for (x = x0; x < x1; x++)
+			o[x] = 0xff000000u | (sum[x * 3] + HALF) >> 24 << 16 | (sum[x * 3 + 1] + HALF) >> 24 << 8
+			       | (sum[x * 3 + 2] + HALF) >> 24;
 	}
-	free(sum); free(tx); free(ty);
+	free(sum);
+	return true;
+}
+
+static int min(int a, int b) { return a < b ? a : b; }
+static int max(int a, int b) { return a > b ? a : b; }
+
+/* A frame: the window on the picture, or with none all of it over the panel. */
+static bool frame(uint32_t *out, const art *a, int sw, int sh, diatom_rect pic)
+{
+	const bool all = a->win.w == 0 || a->win.h == 0;
+	const diatom_rect to = all ? (diatom_rect){ 0, 0, sw, sh } : pic;
+	const diatom_rect win = all ? (diatom_rect){ 0, 0, a->w, a->h } : a->win;
+	const int l = max(pic.x, 0), r = min(pic.x + pic.w, sw);
+	const int t = max(pic.y, 0), b = min(pic.y + pic.h, sh);
+	tap *tx = taps(sw, to.x, to.w, a->w, win.x, win.w);
+	tap *ty = taps(sh, to.y, to.h, a->h, win.y, win.h);
+	const bool ok = tx && ty && draw(out, sw, a, tx, ty, 0, 0, sw, t)
+	                && draw(out, sw, a, tx, ty, 0, t, l, b) && draw(out, sw, a, tx, ty, r, t, sw, b)
+	                && draw(out, sw, a, tx, ty, 0, b, sw, sh);
+
+	free(tx); free(ty);
+	return ok;
+}
+
+/* The part `s` of the art, whole and in its own shape, in the middle of `bar`, as large
+ * as fits there but at most `k` times its size. */
+static bool strip(uint32_t *out, const art *a, int sw, int sh, diatom_rect s, diatom_rect bar, double k)
+{
+	diatom_rect to;
+	tap *tx, *ty;
+	bool ok;
+
+	if (s.w <= 0 || s.h <= 0 || bar.w <= 0 || bar.h <= 0) return true;
+	k = fmin(k, fmin((double)bar.w / s.w, (double)bar.h / s.h));
+	to.w = max(1, (int)(s.w * k + 0.5));
+	to.h = max(1, (int)(s.h * k + 0.5));
+	to.x = bar.x + (bar.w - to.w) / 2;
+	to.y = bar.y + (bar.h - to.h) / 2;
+	tx = taps(sw, to.x, to.w, a->w, s.x, s.w);
+	ty = taps(sh, to.y, to.h, a->h, s.y, s.h);
+	ok = tx && ty && draw(out, sw, a, tx, ty, to.x, to.y, to.x + to.w, to.y + to.h);
+	free(tx); free(ty);
+	return ok;
+}
+
+typedef enum { NONE, FRAME, SIDE, UNDER } kind;
+
+/* `a` over the whole panel, black where the picture goes. NULL: no memory. */
+static uint32_t *fit(const art *a, kind how, int sw, int sh, diatom_rect pic)
+{
+	const diatom_rect win = a->win;
+	const int r = win.x + win.w, b = win.y + win.h;              /* the window's far edges */
+	const int pr = pic.x + pic.w, pb = pic.y + pic.h;            /* the picture's */
+	const int x = max(pic.x, 0), y = max(pic.y, 0);              /* what is seen of it */
+	const int w = min(pr, sw) - x, h = min(pb, sh) - y;
+	const size_t n = (size_t)sw * (size_t)sh;
+	uint32_t *out = malloc(n * sizeof *out);
+	bool ok;
+	size_t i;
+
+	if (!out) return NULL;
+	for (i = 0; i < n; i++) out[i] = 0xff000000u;
+	if (how == FRAME || !win.w || !win.h)
+		ok = frame(out, a, sw, sh, pic);
+	else if (how == SIDE)
+		ok = strip(out, a, sw, sh, (diatom_rect){ 0, 0, win.x, a->h },
+		           (diatom_rect){ 0, y, pic.x, h }, (double)h / win.h)
+		     && strip(out, a, sw, sh, (diatom_rect){ r, 0, a->w - r, a->h },
+		              (diatom_rect){ pr, y, sw - pr, h }, (double)h / win.h);
+	else
+		ok = strip(out, a, sw, sh, (diatom_rect){ 0, 0, a->w, win.y },
+		           (diatom_rect){ x, 0, w, pic.y }, (double)w / win.w)
+		     && strip(out, a, sw, sh, (diatom_rect){ 0, b, a->w, a->h - b },
+		              (diatom_rect){ x, pb, w, sh - pb }, (double)w / win.w);
+	if (!ok) { free(out); out = NULL; }
 	return out;
 }
 
-/* The first of these that is there and good, in g_art: the one for where the bigger bars
- * are - its narrow one before it when the bar would cut it off - then the one for both. */
-static bool choose(int sh, diatom_rect pic)
+/* Into g_art: the strips for where the bigger bars are, else the frame for both. */
+static kind choose(diatom_rect pic)
 {
-	const int side = pic.x, under = sh - pic.y - pic.h;
-	const char *name = side > pic.y ? "side" : "under";
+	const kind how = pic.x > pic.y ? SIDE : UNDER;
 	char path[1100];
-	double need = 0;      /* what the art has there, at the picture's scale */
-	FILE *f;
-	art a;
 
-	snprintf(path, sizeof path, "%s/%s.bez", g_dir, name);
-	if ((f = head(&a, path))) fclose(f);
-	if (a.win.w && a.win.h) {
-		const int l = a.win.x, r = a.w - l - a.win.w;
-
-		need = side > pic.y ? (double)(l > r ? l : r) * pic.w / a.win.w
-		                    : (double)(a.h - a.win.y - a.win.h) * pic.h / a.win.h;
-	}
-	if (need > 1.1 * (side > pic.y ? side : under)) {
-		snprintf(path, sizeof path, "%s/%s-narrow.bez", g_dir, name);
-		if (load(path)) return true;
-		snprintf(path, sizeof path, "%s/%s.bez", g_dir, name);
-	}
-	if (load(path)) return true;
+	snprintf(path, sizeof path, "%s/%s.bez", g_dir, how == SIDE ? "side" : "under");
+	if (load(path)) return how;
 	snprintf(path, sizeof path, "%s/art.bez", g_dir);
-	return load(path);
+	return load(path) ? FRAME : NONE;
 }
 
 static double now_ms(void)
@@ -246,7 +291,9 @@ void diatom_bezel_pick(int sw, int sh, diatom_rect pic)
 
 	g_px = NULL;
 	if (g_dir[0] && bars) {
-		if (choose(sh, pic)) g_px = fit(&g_art, sw, sh, pic);
+		const kind how = choose(pic);
+
+		if (how) g_px = fit(&g_art, how, sw, sh, pic);
 		if (g_px)
 			snprintf(msg, sizeof msg, "bezel: %s, round %dx%d in %.0f ms", g_art.path, pic.w, pic.h,
 			         now_ms() - start);

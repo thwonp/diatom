@@ -27,14 +27,21 @@ where the picture it already has a rect for leaves bars, and fits it:
 |---|---|
 | `side.bez` | the bars left and right are the bigger ones |
 | `under.bez` | those above and below are, or all are alike |
-| `side-narrow.bez`, `under-narrow.bez` | in place of those, if the art beside (or below) the window, scaled, is over 10% bigger than the bar |
 | `art.bez` | the one wanted is missing or bad |
 
 A file is "BEZ2", width and height (up to 2048), the window's x, y, w and h, then
 runs of `(length - 1) << 24 | 0xRRGGBB` that fill it exactly, all u32
-little-endian. It is scaled, each axis by itself, so that the window lands on the
-picture; beyond the art is black. With no window (w or h 0) it fills the panel
-behind the picture. None that is good is black bars and one log line, never an
+little-endian.
+
+- `side.bez` and `under.bez` are two strips, what lies on either side of the window:
+  logos. Each is scaled in its own shape, as the window would be to fit the picture
+  but never thicker than its bar, and put in the middle of it: across the bar, and
+  on the picture's middle along it. A strip of no thickness leaves its bar black.
+- `art.bez` is a frame, a user's own image. It is scaled, each axis by itself, so
+  that the window lands on the picture. With no window (w or h 0) it fills the
+  panel behind the picture.
+
+The rest is black. None that is good is black bars and one log line, never an
 error. This is done once per picture rect and never in a frame; the decoded art
 is kept, so a new rect only fits it again. All of it goes with the game.
 
@@ -51,6 +58,7 @@ No DS layout has one, and no mode without a bar.
   the art.
 - The same files serve every device, system and mode, and a user's own image
   needs only its window found.
+- A logo is never cut or stretched, so one file does for thick and thin bars.
 - A file per screen and picture size was built first. The sizes depend on the
   core, the game and the mode, so that could not cover every system.
 - A change of rect with a bezel on costs the fitting, tens of milliseconds.

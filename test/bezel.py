@@ -64,36 +64,69 @@ none, rc, log = shot("integer", "")
 check("none: black bars", (around(none, 96, 24, 768, 672), rc, "bezel:" in log), ((0,) * 4, 0, False))
 for what, art in (("smaller", bez(420, 336, (40, 20, 340, 300))), ("larger", bez(2048, 1600, (200, 50, 1600, 1500))),
                   ("another shape of", bez(500, 2000, (50, 100, 400, 1800)))):
-    px, rc, log = shot("integer", put("fit", "side.bez", art))
+    px, rc, log = shot("integer", put("fit", "art.bez", art))
     check(f"{what} art: its window is the picture's place", (around(px, 96, 24, 768, 672), rc), ((RED, BLUE, GREEN, WHITE), 0))
     check("  and the picture is as without", [px(x, y) for x, y in ((96, 24), (863, 695), (480, 360))],
           [none(x, y) for x, y in ((96, 24), (863, 695), (480, 360))])
-px = shot("integer", put("fit", "side.bez", bez(788, 672, (10, 0, 768, 672))))[0]
+px = shot("integer", put("fit", "art.bez", bez(788, 672, (10, 0, 768, 672))))[0]
 check("black beyond the art", (px(85, 300), px(86, 300), px(873, 300), px(874, 300), px(480, 23)), (0, RED, BLUE, 0, 0))
-px = shot("integer", put("fit", "side.bez", bez(960 * 2, 672, (96 * 2, 0, 768 * 2, 672), left=WHITE, stripes=True)))[0]
+px = shot("integer", put("fit", "art.bez", bez(960 * 2, 672, (96 * 2, 0, 768 * 2, 672), left=WHITE, stripes=True)))[0]
 check("shrinking averages", (px(0, 300), px(95, 300)), (0x787878, 0x787878))
-px = shot("integer", put("fit", "side.bez", b"BEZ2" + struct.pack("<6I", 2, 2, 0, 0, 0, 0)
+px = shot("integer", put("fit", "art.bez", b"BEZ2" + struct.pack("<6I", 2, 2, 0, 0, 0, 0)
                          + b"".join(runs(c, 1) for c in (RED, BLUE, GREEN, WHITE))))[0]
 check("no window: all of it behind the picture", (px(0, 0), px(959, 0), px(0, 719), px(959, 719)), (RED, BLUE, GREEN, WHITE))
 
+# ---- strips ----------------------------------------------------------------
+def extent(px, x, y, w, h):
+    """What is not black in there: x, y, w, h from its corner, None if nothing."""
+    at = [(i, j) for j in range(h) for i in range(w) if px(x + i, y + j)]
+    if not at: return None
+    l, t = min(i for i, _ in at), min(j for _, j in at)
+    return l, t, max(i for i, _ in at) + 1 - l, max(j for _, j in at) + 1 - t
+
+def centred(name, px, bar, size, color):
+    """In the middle of `bar` to within a pixel, and of this size."""
+    e = extent(px, *bar)
+    ok = e and all(abs(2 * e[i] + e[i + 2] - bar[i + 2]) <= 1 and abs(e[i + 2] - size[i]) <= 1 for i in (0, 1))
+    mid = px(bar[0] + bar[2] // 2, bar[1] + bar[3] // 2)
+    check(name, (bool(ok), mid) if ok else (e, mid), (True, color))
+
+# Two strips, 40 and 20 thick, as long as the 300 window; the other way round for under.bez.
+d = put("strip", "side.bez", bez(460, 300, (40, 0, 400, 300)))
+put("strip", "under.bez", bez(300, 460, (0, 40, 300, 400)))
+px = shot("integer", d)[0]                                       # bars of 96, 672 long
+centred("side, thick bar: as the picture is scaled", px, (0, 24, 96, 672), (90, 672), RED)
+centred("  the other strip by itself", px, (864, 24, 96, 672), (45, 672), BLUE)
+check("  black above and below", extent(px, 0, 0, 960, 24), None)
+px = shot("aspect", d, "1.3")[0]                                 # 936x720: bars of 12
+centred("side, thin bar: as thick as the bar", px, (0, 0, 12, 720), (12, 90), RED)
+centred("  the other", px, (948, 0, 12, 720), (12, 180), BLUE)
+px = shot("aspect", d, "2")[0]                                   # 960x480: bars of 120
+centred("under, thick bar", px, (0, 0, 960, 120), (900, 120), GREEN)
+centred("  the other", px, (0, 600, 960, 120), (960, 64), WHITE)
+px = shot("aspect", d, "1.401")[0]                               # 960x685: 17 above, 18 below
+centred("under, uneven bars: above", px, (0, 0, 960, 17), (128, 17), GREEN)
+centred("  below", px, (0, 702, 960, 18), (270, 18), WHITE)
+# Longer than its window, ends in other colours: both must be there.
+px = shot("integer", put("strip", "side.bez", bez(440, 400, (40, 50, 400, 300))))[0]
+e = extent(px, 0, 0, 96, 720)
+check("nothing is cut", (px(48, e[1]), px(48, e[1] + e[3] - 1), px(48, 360)), (GREEN, WHITE, RED))
+px = shot("integer", put("strip", "side.bez", bez(420, 300, (0, 0, 400, 300))))[0]
+check("no strip on one side: that bar is black", (extent(px, 0, 0, 96, 720), px(912, 360)), (None, BLUE))
+
 # ---- which file ------------------------------------------------------------
-def one(color, margin=20):
-    return bez(400 + 2 * margin, 300 + 2 * margin, (margin, margin, 400, 300), *[color] * 4)
-d = put("pick", "side.bez", one(RED, 47))        # 90 at 768/400, 94 at 2: bars of 96 and 80
-put("pick", "side-narrow.bez", one(BLUE))
+def one(color):
+    return bez(440, 340, (20, 20, 400, 300), *[color] * 4)
+d = put("pick", "side.bez", one(RED))
 put("pick", "under.bez", one(GREEN))
 put("pick", "art.bez", one(WHITE))
-def left(mode, aspect="1.1111111"): return shot(mode, d, aspect)[0](95 if mode == "integer" else 79, 360)
-def above(): return shot("aspect", d, "2")[0](480, 119)
-check("bars at the sides: side", left("integer"), RED)
-check("  too thin for it: side-narrow", left("aspect"), BLUE)
-os.unlink(f"{d}/side-narrow.bez")
-check("  and there is none: side", left("aspect"), RED)
+def left(mode="integer"): return shot(mode, d)[0](48 if mode == "integer" else 40, 360)
+def above(): return shot("aspect", d, "2")[0](480, 60)
+check("bars at the sides: side", (left(), left("aspect")), (RED, RED))
 check("bars above and below: under", above(), GREEN)
-put("pick", "under.bez", one(GREEN, 90)); put("pick", "under-narrow.bez", one(BLUE))
-check("  too thin for it: under-narrow", above(), BLUE)
-for n in ("side", "under", "under-narrow"): os.unlink(f"{d}/{n}.bez")
-check("neither: art", (left("integer"), above()), (WHITE, WHITE))
+os.unlink(f"{d}/side.bez")
+put("pick", "under.bez", b"bad")
+check("missing or bad: art", (shot("integer", d)[0](95, 360), shot("aspect", d, "2")[0](480, 119)), (WHITE, WHITE))
 check("a tall picture, as an arcade game's: sides", shot("aspect", d, "0.75")[0](209, 360), WHITE)
 px, rc, log = shot("stretch", d)
 check("stretch: no bar, not a word", (rc, "bezel:" in log), (0, False))
@@ -111,7 +144,7 @@ for name, data in (("missing", None), ("empty", b""), ("only a header", ok[:28])
     d = put("bad", "side.bez", data or b"")
     if data is None: os.unlink(f"{d}/side.bez")
     px, rc, log = shot("integer", d)
-    check(f"{name}: black bars, one line", (around(px, 96, 24, 768, 672), rc, log.count("bezel:")), ((0,) * 4, 0, 1))
+    check(f"{name}: black bars, one line", (extent(px, 0, 0, 96, 720), rc, log.count("bezel:")), (None, 0, 1))
 
 good = put("gb", "side.bez", one(RED))
 other = put("gbc", "side.bez", one(BLUE))

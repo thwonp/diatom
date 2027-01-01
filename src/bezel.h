@@ -4,7 +4,7 @@
 #include "diatom_port.h"
 
 /* The picture in the black bars, ADR-0055. `dir` holds a system's art: side.bez
- * and under.bez, a -narrow one of each, art.bez, any of them; NULL or empty is none. */
+ * and under.bez, loose strips, and art.bez, a frame, any of them; NULL or empty is none. */
 void diatom_bezel_dir(const char *dir);
 
 /* Give the port the art for where this picture leaves bars, fitted round it, or
