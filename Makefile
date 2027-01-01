@@ -606,10 +606,10 @@ $(BUILD)/dpadstick-test: test/dpadstick_test.c src/dpadstick.c src/dpadstick.h
 check-padfold: $(BUILD)/padfold-test
 	@./$(BUILD)/padfold-test
 
-$(BUILD)/padfold-test: test/padfold_test.c src/env.c src/dpadstick.c src/diatom.h
+$(BUILD)/padfold-test: test/padfold_test.c src/env.c src/dpadstick.c src/pokes.c src/diatom.h
 	@mkdir -p $(BUILD)
 	cc -std=gnu11 -Wall -Wextra -O1 -g -Iinclude -Isrc $(SAN_AU) \
-	   -fno-sanitize-recover=all -o $@ test/padfold_test.c src/env.c src/dpadstick.c src/options.c src/stylus.c
+	   -fno-sanitize-recover=all -o $@ test/padfold_test.c src/env.c src/dpadstick.c src/options.c src/stylus.c src/pokes.c
 .PHONY: check-padfold
 
 # The DS Focus layouts' rectangles (TortOS plorpos-reo.21). Host compiler.

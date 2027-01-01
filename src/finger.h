@@ -3,11 +3,12 @@
  * plorpos-vnkw): the ports with a panel feed it their events and ask it once
  * a frame. No SDL, no port: test/finger_test.c drives it on a fake clock.
  *
- * A finger reaches the game in the frame it is seen, but for two that are
- * held back, one wait or the other and never both: in an edge band, where it
+ * A finger reaches the game in the frame it is seen, but where it is held
+ * back, one wait or the other and never both: in an edge band, where it
  * may be the launcher's swipe (FINGER_EDGE_US, TortOS platform.h
- * GESTURE_TIGHT_*), and, with `hold`, everywhere, where a second finger makes
- * it the launcher's pinch. It then goes down where it landed, whatever it did
+ * GESTURE_TIGHT_*), and everywhere with `hold`, where a second finger makes
+ * it the launcher's pinch, or with `tap3`, where a third makes it the
+ * launcher's three-finger tap (TortOS plorpos-vnkw.2). It then goes down where it landed, whatever it did
  * meanwhile, and stays there FINGER_START_US, so a drag starts on what was
  * under it. A tap lasts FINGER_MIN_US: a game that looks once a frame or two
  * would miss a shorter one. */
@@ -29,6 +30,7 @@
 
 typedef struct {
 	bool     hold;                 /* the caller's: wait for a second finger, too */
+	bool     tap3;                 /* the caller's: ... and for a third */
 	bool     on, waits, lifted;    /* followed; not yet the game's; up since */
 	int64_t  id;
 	int      n, edge;              /* fingers on the glass; +1 top band, -1 bottom */
@@ -51,7 +53,7 @@ static inline void finger_down(finger *f, int64_t id, float x, float y, int w, i
 	int band = f->hold ? FINGER_BAND_HOLD_PX : FINGER_BAND_PX;
 
 	f->n++;
-	if (f->hold && f->n > 1) { finger_end(f); return; }      /* a gesture, till all are up */
+	if ((f->hold && f->n > 1) || (f->tap3 && f->n > 2)) { finger_end(f); return; }   /* a gesture, till all are up */
 	if (f->on && !f->lifted) return;                         /* the first one is the game's */
 	f->gap = f->down;
 	f->down = f->lifted = false;
@@ -80,7 +82,7 @@ static inline void finger_up(finger *f, int64_t id)
 /* Once a frame, after its events. */
 static inline void finger_frame(finger *f, uint64_t now)
 {
-	uint64_t wait = f->edge ? FINGER_EDGE_US : f->hold ? FINGER_HOLD_US : 0;
+	uint64_t wait = f->edge ? FINGER_EDGE_US : f->hold || f->tap3 ? FINGER_HOLD_US : 0;
 
 	if (f->gap) { f->gap = false; return; }
 	if (f->on && f->waits && (f->lifted || now - f->t0 >= wait)) {
