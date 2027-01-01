@@ -522,6 +522,21 @@ static void clear_page(int page)
 	memset(page_px(page), 0, (size_t)g_var.yres * g_fix.line_length);
 }
 
+static const uint32_t *g_bezel;      /* diatom_port_bezel's image, or NULL */
+
+/* Turned 180 degrees, as scale() draws. */
+static void bezel_page(int page)
+{
+	const int W = (int)g_var.xres, H = (int)g_var.yres;
+
+	for (int y = 0; y < H; y++) {
+		const uint32_t *s = g_bezel + (size_t)y * (size_t)W;
+		uint32_t *d = page_px(page) + (size_t)(H - 1 - y) * (g_fix.line_length / 4) + (W - 1);
+
+		for (int x = 0; x < W; x++) d[-x] = s[x];
+	}
+}
+
 static void pan_to(int page)
 {
 	g_var.yoffset = (unsigned)page * g_var.yres;
@@ -1228,7 +1243,8 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	page_fence_wait(back);   /* a replaced frame's blit may still be writing this page */
 	/* The rect moved, or an overlay was on this page: clear the borders. */
 	if (memcmp(&g_last_dst[back], &dst, sizeof dst) != 0 || g_ov_drawn[back].w) {
-		clear_page(back);
+		if (g_bezel) bezel_page(back);
+		else clear_page(back);
 		g_last_dst[back] = dst;
 		g_ov_drawn[back].w = 0;
 	}
@@ -1286,6 +1302,12 @@ bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linea
 	return true;
 }
 
+void diatom_port_bezel(const uint32_t *xrgb)
+{
+	g_bezel = xrgb;
+	memset(g_last_dst, 0, sizeof g_last_dst);   /* every page paints its borders again */
+}
+
 bool diatom_port_grab(uint8_t **rgb, int *w_out, int *h_out)
 {
 	int w = (int)g_var.xres, h = (int)g_var.yres;
@@ -1309,12 +1331,6 @@ bool diatom_port_grab(uint8_t **rgb, int *w_out, int *h_out)
 /* ---------- init / shutdown ------------------------------------------------ */
 
 static int g_pad = -1;
-
-bool diatom_port_backdrop(const uint8_t *bgra, int w, int h)
-{
-	(void)w; (void)h;
-	return bgra == NULL; /* Prototype implemented on desktop and GKD/Rotate only. */
-}
 
 bool diatom_port_init(diatom_port_caps *out)
 {

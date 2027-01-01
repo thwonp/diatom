@@ -188,14 +188,13 @@ uint64_t diatom_port_blit_us(void);
  * ms == 0, or bgra == NULL, clears it. An image larger than the surface is
  * refused rather than clipped: something drawn half off the screen is a bug
  * that looks like a design choice. */
-
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms);
 
-/* Persistent full-surface BGRA8 straight-alpha layer, above the frame and below
- * transient overlays. Copies/uploads at set time. NULL clears; unsupported
- * backends return false for non-NULL data. A failed replacement preserves the active layer. No pack or console knowledge. */
-bool diatom_port_backdrop(const uint8_t *bgra, int w, int h);
-
+/* What the bars around the picture show instead of black, ADR-0055: an opaque
+ * XRGB8888 image of the whole surface, drawn under the picture and everything
+ * else, or NULL for black. Shown from the next new frame on. BORROWED, until the
+ * next call. */
+void diatom_port_bezel(const uint32_t *xrgb);
 
 /* A shader chain, ADR-0041: up to three GLSL passes between the frame and the
  * display rect. The launcher owns the list and its names; this is only the

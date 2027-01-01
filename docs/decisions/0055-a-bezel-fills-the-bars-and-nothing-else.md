@@ -1,0 +1,58 @@
+# 0055. A bezel fills the bars and nothing else
+
+- **Status:** Accepted
+- **Date:** 2027-01-01
+- **Supersedes:** -
+- **Superseded by:** -
+
+## Context
+
+The bars around a boxed picture are painted once per mode change and never in
+play. iAbadia's first version drew an image with alpha over every frame and
+moved the picture into the image's own opening. That costs a full-screen blend
+a frame, which the ports without a GPU path cannot pay, and a second place that
+decides where the picture goes.
+
+## Decision
+
+The launcher names a folder, one per system. Diatom picks the art in it, from
+where the picture it already has a rect for leaves bars, and fits it:
+
+| Message | Meaning |
+|---|---|
+| `RUN … bezel=<dir>`, `--bezel <dir>` | on from the start; absent or empty is none |
+| `SETBEZEL path=<dir>` | changes it, in the menu or in play; empty is none. Answered with `DISPLAY`, as `SETDISPLAY` is |
+
+| File | Used when |
+|---|---|
+| `side.bez` | the bars left and right are the bigger ones |
+| `under.bez` | those above and below are, or all are alike |
+| `side-narrow.bez`, `under-narrow.bez` | in place of those, if the art beside (or below) the window, scaled, is over 10% bigger than the bar |
+| `art.bez` | the one wanted is missing or bad |
+
+A file is "BEZ2", width and height (up to 2048), the window's x, y, w and h, then
+runs of `(length - 1) << 24 | 0xRRGGBB` that fill it exactly, all u32
+little-endian. It is scaled, each axis by itself, so that the window lands on the
+picture; beyond the art is black. With no window (w or h 0) it fills the panel
+behind the picture. None that is good is black bars and one log line, never an
+error. This is done once per picture rect and never in a frame; the decoded art
+is kept, so a new rect only fits it again. All of it goes with the game.
+
+The port gets an opaque image of its whole surface or NULL (`diatom_port_bezel`). Where the bars
+are painted once it is painted there instead of black, and whatever wipes part
+of a bar puts it back. Where GL draws the whole surface each frame it is an
+opaque quad under the picture, and no quad when there is none.
+
+No DS layout has one, and no mode without a bar.
+
+## Consequences
+
+- The picture never moves, shrinks or is covered, and a shader never touches
+  the art.
+- The same files serve every device, system and mode, and a user's own image
+  needs only its window found.
+- A file per screen and picture size was built first. The sizes depend on the
+  core, the game and the mode, so that could not cover every system.
+- A change of rect with a bezel on costs the fitting, tens of milliseconds.
+- In memory while it shows: the art, 4 bytes a pixel (3.7 MB at 1280x720), and the
+  fitted image, 1.2 MB at 640x480 and 9 MB at 1600x1440.

@@ -110,8 +110,10 @@ static unsigned g_frame;
 static pass     g_ovp, g_fillp;   /* overlay and solid fill, both blended */
 static int      g_fill_color;
 static unsigned g_ov_tex;
-static unsigned g_backdrop_tex;
 static int      g_ov_w, g_ov_h;
+static const uint32_t *g_bezel;
+static int      g_bezel_w, g_bezel_h;
+static unsigned g_bezel_tex;   /* uploaded by the first draw that needs it */
 /* HW render (plorpos-0spp.1): a core's frame comes in through this FBO on
  * g_src, by a GLES3 blit; both loaded only when a core asks. */
 static void   *(*g_getproc)(const char *name);
@@ -357,9 +359,9 @@ void gkdgl_shutdown(void)
 	if (g_copy.prog) p_glDeleteProgram(g_copy.prog);
 	if (g_ovp.prog) p_glDeleteProgram(g_ovp.prog);
 	if (g_fillp.prog) p_glDeleteProgram(g_fillp.prog);
-	if (g_backdrop_tex) p_glDeleteTextures(1, &g_backdrop_tex);
-	g_backdrop_tex = 0;
 	if (g_ov_tex) p_glDeleteTextures(1, &g_ov_tex);
+	if (g_bezel_tex) p_glDeleteTextures(1, &g_bezel_tex);
+	g_bezel_tex = 0;
 	memset(&g_ovp, 0, sizeof g_ovp);
 	memset(&g_fillp, 0, sizeof g_fillp);
 	g_ov_tex = 0;
@@ -686,6 +688,8 @@ static void run(const pass *ps, unsigned in, bool linear,
 	p_glDrawArrays(GL_TRIANGLE_STRIP, !to_screen ? 0 : g_rot90 ? 8 : 4, 4);
 }
 
+static void bezel_draw(int sw, int sh);
+
 void gkdgl_draw(int sw, int sh, diatom_rect dst, bool none_linear)
 {
 	/* GL's window origin is bottom-left; diatom_rect's is top-left. */
@@ -700,6 +704,7 @@ void gkdgl_draw(int sw, int sh, diatom_rect dst, bool none_linear)
 	p_glClearColor(0, 0, 0, 1);
 	p_glClear(GL_COLOR_BUFFER_BIT);
 	if (!g_src_w || dst.w <= 0 || dst.h <= 0) return;
+	if (g_bezel) bezel_draw(sw, sh);
 
 	if (!g_npass) {
 		run(&g_copy, in, none_linear, gx, gy, dst.w, dst.h, true);
@@ -772,7 +777,7 @@ void gkdgl_draw_split(int sw, int sh, diatom_rect top, diatom_rect bot, bool lin
 
 /* XRGB8888 and the overlay's BGRA share a layout; this uploads either into
  * `tex`, swapping bytes when the BGRA extension is missing. */
-static bool upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fresh)
+static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fresh)
 {
 	const void *pix = bgra;
 	unsigned fmt = GL_BGRA_EXT;
@@ -782,7 +787,7 @@ static bool upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 
 		if (need > g_swiz_cap) {
 			uint8_t *nb = realloc(g_swiz, need);
-			if (!nb) return false;
+			if (!nb) return;
 			g_swiz = nb;
 			g_swiz_cap = need;
 		}
@@ -804,38 +809,26 @@ static bool upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 	} else {
 		p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, pix);
 	}
-	return true;
 }
 
-bool gkdgl_backdrop_set(const uint8_t *bgra, int w, int h)
+void gkdgl_bezel(const uint32_t *xrgb, int w, int h)
 {
-	unsigned next = 0;
-	if (!bgra) {
-		if (g_backdrop_tex) p_glDeleteTextures(1, &g_backdrop_tex);
-		g_backdrop_tex = 0;
-		return true;
-	}
-	/* A failed upload cannot destroy the currently displayed decoration. */
-	while (p_glGetError() != GL_NO_ERROR) { }
-	p_glGenTextures(1, &next);
-	if (!next) return false;
-	if (!upload_bgra(next, bgra, w, h, true) || p_glGetError() != GL_NO_ERROR) {
-		p_glDeleteTextures(1, &next);
-		return false;
-	}
-	if (g_backdrop_tex) p_glDeleteTextures(1, &g_backdrop_tex);
-	g_backdrop_tex = next;
-	return true;
+	if (g_bezel_tex) p_glDeleteTextures(1, &g_bezel_tex);
+	g_bezel_tex = 0;
+	g_bezel = xrgb;
+	g_bezel_w = w;
+	g_bezel_h = h;
 }
 
-void gkdgl_backdrop_draw(int sw, int sh)
+/* With the overlay's program, not the copy's: that one's mediump coordinates
+ * cannot be trusted to name every pixel of a 1600-wide texture. Not blended. */
+static void bezel_draw(int sw, int sh)
 {
-	if (!g_backdrop_tex) return;
-	g_rot_sh = sh;
-	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	p_glEnable(GL_BLEND);
-	run(&g_ovp, g_backdrop_tex, false, 0, 0, sw, sh, true);
-	p_glDisable(GL_BLEND);
+	if (!g_bezel_tex) {
+		p_glGenTextures(1, &g_bezel_tex);
+		upload_bgra(g_bezel_tex, (const uint8_t *)g_bezel, g_bezel_w, g_bezel_h, true);
+	}
+	run(&g_ovp, g_bezel_tex, false, 0, 0, sw, sh, true);
 }
 
 void gkdgl_overlay_set(const uint8_t *bgra, int w, int h)

@@ -102,3 +102,4 @@ never started.
 | [0051](0051-cheats-that-write-memory.md) | Cheats that write memory are lines in the same file | Accepted |
 | [0052](0052-cheat-codes-are-a-file-the-launcher-writes.md) | Cheat codes are a file the launcher writes | Accepted |
 | [0053](0053-a-core-says-its-text-box-is-open-the-launcher-types.md) | A core says its text box is open, and the launcher types | Accepted |
+| [0055](0055-a-bezel-fills-the-bars-and-nothing-else.md) | A bezel fills the bars and nothing else | Accepted |

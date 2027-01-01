@@ -66,6 +66,8 @@
  * STUBCORE_MAP=1 too, those 16 bytes are declared as a memory map: the last 8
  * first, then the first 8.
  *
+ * STUBCORE_ASPECT=1.1111 is the shape it asks for, in place of 4:3.
+ *
  * It also exposes a small, entirely predictable block of system RAM, so the
  * achievement path has bytes to watch without an emulator. See sysram below.
  *
@@ -201,9 +203,11 @@ void retro_get_system_info(struct retro_system_info *info)
 	info->block_extract    = true;
 }
 
-#ifndef STUBCORE_ASPECT
-#define STUBCORE_ASPECT (4.0f / 3.0f)
-#endif
+static float aspect(void)
+{
+	const char *a = getenv("STUBCORE_ASPECT");
+	return a ? (float)atof(a) : 4.0f / 3.0f;
+}
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
@@ -212,7 +216,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 	info->geometry.base_height  = cur_h;
 	info->geometry.max_width    = MAX_W;
 	info->geometry.max_height   = MAX_H;
-	info->geometry.aspect_ratio = STUBCORE_ASPECT;
+	info->geometry.aspect_ratio = aspect();
 	info->timing.fps            = FPS;
 	info->timing.sample_rate    = RATE;
 }
@@ -604,7 +608,7 @@ void retro_run(void)
 		g.base_height  = cur_h;
 		g.max_width    = MAX_W;
 		g.max_height   = MAX_H;
-		g.aspect_ratio = STUBCORE_ASPECT;
+		g.aspect_ratio = aspect();
 		env(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 	}
 

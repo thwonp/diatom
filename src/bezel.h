@@ -2,11 +2,13 @@
 #ifndef DIATOM_BEZEL_H
 #define DIATOM_BEZEL_H
 #include "diatom_port.h"
-/* DTBZ1: "DTBZ", six little-endian u32 (canvas w/h, aperture x/y/w/h),
- * then canvas w*h BGRA8 straight-alpha pixels. Maximum canvas 1024x1024.
- * The launcher prepares this from its artwork format; the host knows no packs. */
-/* Invalid replacements preserve the active layer. NULL/empty clears it. */
-bool diatom_bezel_load(const char *path, int sw, int sh);
-void diatom_bezel_clear(void);
-bool diatom_bezel_aperture(diatom_rect *out);
+
+/* The picture in the black bars, ADR-0055. `dir` holds a system's art: side.bez
+ * and under.bez, a -narrow one of each, art.bez, any of them; NULL or empty is none. */
+void diatom_bezel_dir(const char *dir);
+
+/* Give the port the art for where this picture leaves bars, fitted round it, or
+ * none: when there is no art, or no bar. An empty `pic` is none too. Does nothing
+ * when neither this nor the folder changed. */
+void diatom_bezel_pick(int sw, int sh, diatom_rect pic);
 #endif
