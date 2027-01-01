@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "diatom.h"
@@ -23,8 +25,18 @@ void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
 
 /* The card. In front of libc's; g_syncs counts the writes tried. A close fails only
  * straight after an fsync, so only for a file being written. */
-static atomic_bool g_bad_sync, g_bad_close;
+static atomic_bool g_bad_sync, g_bad_close, g_full;
 static atomic_int  g_syncs, g_synced_fd = -1;
+
+/* A full card takes the first bytes of a file, and then no more. */
+ssize_t write(int fd, const void *b, size_t n)
+{
+	if (g_full) {
+		if (lseek(fd, 0, SEEK_CUR) >= 20) { errno = ENOSPC; return -1; }
+		if (n > 20) n = 20;
+	}
+	return syscall(SYS_write, fd, b, n);
+}
 
 int fsync(int fd)
 {
@@ -60,12 +72,15 @@ static bool   c_unser(const void *d, size_t n)
 		g_refuse = false;
 		memset(g_m.batt, 0xEE, sizeof g_m.batt);
 		memset(g_m.clock, 0x0E, sizeof g_m.clock);
+		memset(g_m.ram, 0xEE, sizeof g_m.ram);
 		return false;
 	}
 	memcpy(&g_m, d, n);
 	return true;
 }
+static void   c_pad(unsigned port, unsigned dev) { (void)port; (void)dev; }
 static diatom_core g_core = {
+	.set_controller_port_device = c_pad,
 	.get_memory_data = c_data, .get_memory_size = c_msize, .get_system_info = c_info,
 	.serialize_size = c_size, .serialize = c_ser, .unserialize = c_unser,
 };
@@ -163,10 +178,186 @@ static void test_refused(void)
 	CHECK(!diatom_state_load(&g_core, g_state) && g_loads == 2 && intact(), "refused: the rollback too, still as before");
 	g_ver = "1"; g_refuse_all = false;
 
+	/* in a running game the whole machine goes back (TortOS plorpos-o9lo) */
+	game(6, 7); memset(g_m.ram, 5, sizeof g_m.ram); g_refuse = true; g_loads = 0;
+	CHECK(!diatom_state_load_live(&g_core, g_state) && g_loads == 2 && intact() && g_m.ram[0] == 5 && g_m.ram[99] == 5,
+	      "refused in play: the game is as it was");
+	CHECK(diatom_state_load_live(&g_core, g_state) && g_m.batt[0] == 1 && g_m.ram[0] != 5, "taken in play");
+
 	CHECK(diatom_state_load(&g_core, g_state) && g_m.batt[0] == 1 && g_m.clock[0] == 2, "taken: the state's own battery and clock");
 	game(6, 7);
 	diatom_save_shutdown();
 	CHECK(get(g_srm) == 6 && get(g_rtc) == 7, "refused: nothing of it at the exit");
+}
+
+/* A clock dated ahead, and a card that takes the copy of it but not the game's new one (TortOS plorpos-o9lo). */
+static void test_ahead(void)
+{
+	const uint64_t later = (uint64_t)time(NULL) + 86400;
+	char block[240], ahead[280];
+	uint8_t b[8] = { 0 };
+	FILE *f;
+
+	start();
+	diatom_save_shutdown();
+	snprintf(block, sizeof block, "%s.tmp", g_rtc);
+	snprintf(ahead, sizeof ahead, "%s.ahead.%llu", g_rtc, (unsigned long long)later);
+	CHECK((f = fopen(g_rtc, "wb")) && fwrite(&later, 1, 8, f) == 8 && !fclose(f), "ahead: a clock file");
+	diatom_save_init(&g_core, g_dir, "g.gbc");
+	diatom_save_rtc_hold();
+	memset(g_m.clock, 0, sizeof g_m.clock); g_m.clock[0] = 9;    /* the game sets its clock */
+	diatom_save_rtc_release();
+	mkdir(block, 0700);
+	CHECK(!diatom_save_now(), "ahead: the new clock does not reach the card");
+	CHECK((f = fopen(g_rtc, "rb")) && fread(b, 1, 8, f) == 8 && !fclose(f) && !memcmp(b, &later, 8), "ahead: the old one is still there");
+	rmdir(block);
+	diatom_save_shutdown();
+	CHECK(get(g_rtc) == 9 && access(ahead, F_OK) == 0, "ahead: written at the exit, the old one kept");
+}
+
+/* The sum in a state's header (TortOS plorpos-287p), at 59-62, with a 1 before it. */
+#define SUMMED 58
+#define HEAD   112
+static size_t g_len;
+static uint8_t g_file[4096];
+
+static void state_read(void) { FILE *f = fopen(g_state, "rb"); g_len = f ? fread(g_file, 1, sizeof g_file, f) : 0; if (f) fclose(f); }
+static void state_put(void) { FILE *f = fopen(g_state, "wb"); if (f) { fwrite(g_file, 1, g_len, f); fclose(f); } }
+static bool load(void) { g_loads = 0; return diatom_state_load(&g_core, g_state); }
+
+static void sum_put(void)
+{
+	uint64_t x = 0xcbf29ce484222325ull;
+
+	g_file[SUMMED] = 1;
+	memset(g_file + SUMMED + 1, 0, 4);
+	for (size_t i = 0; i < g_len; i++) x = (x ^ g_file[i]) * 0x100000001b3ull;
+	x ^= x >> 32;
+	for (int i = 0; i < 4; i++) g_file[SUMMED + 1 + i] = (uint8_t)(x >> 8 * i);
+}
+
+static void test_damaged(void)
+{
+	uint8_t good[sizeof g_file], sum[4];
+	int     taken = 0, was = 0;
+	size_t  i, n;
+
+	start();
+	for (i = 0; i < sizeof g_m.ram; i++) g_m.ram[i] = (uint8_t)(i * i);     /* so that LZ4 leaves some of it as it is */
+	CHECK(diatom_state_save(&g_core, g_state), "damaged: a state");
+	state_read();
+	n = g_len;
+	memcpy(good, g_file, n);
+	memcpy(sum, g_file + SUMMED + 1, 4);
+	sum_put();
+	CHECK(n > HEAD && good[SUMMED] == 1 && !memcmp(sum, g_file + SUMMED + 1, 4), "damaged: the sum is in the header");
+	CHECK(!strcmp((char *)good + 16, "Fake") && !strcmp((char *)good + 80, "1"), "damaged: and an older Diatom reads that header as it did");
+	CHECK(load(), "damaged: not this one");
+
+	for (i = 0; i < n; i++) {
+		if (i == SUMMED) continue;                  /* without its mark it is an old state: whole, and it loads */
+		for (int bit = 0; bit < 8; bit++) {
+			memcpy(g_file, good, n);
+			g_file[i] ^= (uint8_t)(1 << bit);
+			state_put();
+			taken += load() || g_loads;
+		}
+		unlink(g_kept);
+	}
+	CHECK(taken == 0, "damaged: one bit wrong anywhere, and the core never sees it");
+
+	/* states from before the sum */
+	memcpy(g_file, good, n);
+	memset(g_file + SUMMED, 0, 5);
+	state_put();
+	CHECK(load(), "old: loads as ever");
+	for (i = HEAD; i < n; i++) {
+		g_file[i] ^= 1; state_put(); was += load(); g_file[i] ^= 1;
+	}
+	CHECK(was > 0, "old: and damage in one can go unseen, so the test above means something");
+
+	/* raw, as written when there is no memory for LZ4 */
+	memcpy(g_file, good, HEAD);
+	g_file[8] = 1;
+	memcpy(g_file + HEAD, &g_m, sizeof g_m);
+	g_len = HEAD + sizeof g_m;
+	sum_put(); state_put();
+	CHECK(load(), "raw: loads");
+	g_file[HEAD + 70] ^= 1; state_put();
+	CHECK(!load() && !g_loads, "raw: a damaged one does not");
+
+	/* a good kept one, and a damaged one in the slot: the kept one comes back, and nothing damaged takes its place */
+	memcpy(g_file, good, n); g_len = n; state_put();
+	rename(g_state, g_kept);
+	g_file[n - 1] ^= 1; state_put();
+	g_refuse_all = true;
+	CHECK(!load() && g_loads == 1, "kept: only the whole one is tried");
+	g_refuse_all = false;
+	CHECK(diatom_state_save(&g_core, g_state), "kept: the next save");
+	{ FILE *f = fopen(g_kept, "rb"); g_len = f ? fread(g_file, 1, sizeof g_file, f) : 0; if (f) fclose(f); }
+	CHECK(g_len == n && !memcmp(g_file, good, n), "kept: still the good one");
+	diatom_save_shutdown();
+}
+
+/* What the launcher finds to tell the player (TortOS plorpos-0spp.67). */
+static bool told(const char *want)
+{
+	char l[700] = "", all[700] = "";
+	FILE *f = fopen(NOTSAVED_FILE, "r");
+
+	if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
+	unlink(NOTSAVED_FILE);
+	if (*want) snprintf(all, sizeof all, "%s %s\n", want, want[1] == 't' ? g_state : g_srm);
+	return !strcmp(l, all);
+}
+
+static void test_told(void)
+{
+	start();
+	unlink(NOTSAVED_FILE);
+	CHECK(diatom_state_save(&g_core, g_state) && told(""), "told: nothing when it is saved");
+	state_read();
+	memcpy(g_file + 2048, g_file, g_len);
+
+	g_full = true;
+	CHECK(!diatom_state_save(&g_core, g_state) && told("state full"), "told: a state, the card full");
+	g_m.ram[0]++;
+	CHECK(diatom_state_save_lazy(&g_core, g_state), "told: an exit's, written behind");
+	diatom_state_wait();
+	CHECK(told("state full") && !tmp_left(g_state), "told: that one too");
+	g_full = false; state_read();
+	CHECK(!memcmp(g_file + 2048, g_file, g_len), "told: the older state is still there, whole");
+
+	g_bad_sync = true;
+	CHECK(!diatom_state_save(&g_core, g_state) && told("state error"), "told: a card that fails");
+	g_bad_sync = false;
+
+	g_full = true; game(7, 2);
+	CHECK(!diatom_save_now() && told("save full"), "told: the game's own save");
+	game(8, 2);
+	CHECK(!diatom_save_now() && told(""), "told: once, not at every try");
+	g_full = false;
+	CHECK(diatom_save_now() && get(g_srm) == 8 && told(""), "told: written when there is room");
+	g_full = true; game(9, 2);
+	CHECK(!diatom_save_now() && told("save full"), "told: and again the next time");
+	diatom_save_shutdown();
+	CHECK(told("save full") && get(g_srm) == 8, "told: and when the game ends without it");
+
+	g_full = false; start(); game(1, 2);
+	CHECK(diatom_save_now(), "told: again, saved");
+	g_full = true; game(2, 2);
+	CHECK(!diatom_state_save(&g_core, g_state), "told: a state and the save before it");
+	{
+		char l[700] = "", m[700] = "";
+		FILE *f = fopen(NOTSAVED_FILE, "r");
+
+		CHECK(f && fgets(l, sizeof l, f) && fgets(m, sizeof m, f) && !strncmp(l, "save ", 5) && !strncmp(m, "state ", 6),
+		      "told: both are said");
+		if (f) fclose(f);
+		unlink(NOTSAVED_FILE);
+	}
+	diatom_save_shutdown();
+	g_full = false;
 }
 
 int main(void)
@@ -183,6 +374,10 @@ int main(void)
 	test_card(&g_bad_sync);
 	test_card(&g_bad_close);
 	test_refused();
+	test_ahead();
+	test_damaged();
+	test_told();
+	unlink(NOTSAVED_FILE);
 
 	{ char cmd[240]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir); if (system(cmd)) {} }
 	if (failures) { printf("savefail: %d FAILED\n", failures); return 1; }

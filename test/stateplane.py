@@ -280,13 +280,13 @@ got = drain(3.0)
 check_that("resume path accepted, game reaches RUNNING",
            "RUNNING" in got and not any(l.startswith("ERROR") for l in got), got)
 # State format 2 = LZ4 body; format 1 (raw, every state written before
-# plorpos-0spp.22) must still load, and a cut-short state must be refused.
+# plorpos-0spp.22, so with no sum at 58-62) must still load, and a cut-short state must be refused.
 import struct
 raw = pathlib.Path(st).read_bytes()
 ver, payload = struct.unpack_from("<II", raw, 8)
 check("exit state is format 2 (LZ4)", ver, 2)
 old, cut = f"{tmp}/old.state", f"{tmp}/cut.state"
-pathlib.Path(old).write_bytes(raw[:8] + struct.pack("<II", 1, payload) + raw[16:112] + bytes(payload))
+pathlib.Path(old).write_bytes(raw[:8] + struct.pack("<II", 1, payload) + raw[16:58] + bytes(5) + raw[63:112] + bytes(payload))
 pathlib.Path(cut).write_bytes(raw[:112 + (len(raw) - 112) // 2])
 send(f"LOAD\tpath={old}")
 got = drain()

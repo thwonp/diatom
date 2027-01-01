@@ -145,6 +145,21 @@ combination that wedged the PowerVR firmware in-kernel this morning. PlayOS and
 minarch already hand off successfully, but both are EGL, so their success is not
 evidence for our case. **This must be spiked before the menu is designed.**
 
+## A save that did not reach the card (2027-01-01, TortOS plorpos-0spp.67)
+
+A full or broken card keeps the older file, and the player is told. Nobody asks
+for the free space first: the write itself is the test, and it also finds a
+card that fails. But an exit's state is written after `EXIT`, on a thread, and
+after a game on the GPU the socket is closed by then. So Diatom leaves
+`/tmp/diatom.notsaved`, a line for each: `state` or `save`, `full` or `error`, and the
+file's path.
+The launcher reads it, removes it and shows a message. An exit's is final once
+`/tmp/diatom.saving` is no longer locked. A battery save that fails is said
+once, and again at the exit if it is lost for good.
+
+State files carry a sum since then, in the header's spare bytes: a damaged one
+counts as absent. Files without it load, and an older Diatom ignores it.
+
 ## Revisit if
 
 - the display handoff proves unreliable, which would force manual saving back to

@@ -1194,7 +1194,7 @@ static bool load_state(const char *path)
 
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
 	diatom_cheats_lift(g_core);
-	ok = diatom_state_load(g_core, path);
+	ok = diatom_state_load_live(g_core, path);
 	diatom_cheats_apply(g_core);
 	if (!ok) return false;
 	forget_history();
@@ -3708,6 +3708,9 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
+			/* What the port, a library or a core opened and left open must not
+			 * pile up, one more at each restart (TortOS plorpos-0spp.61). */
+			for (int fd = 3; fd < 1024; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));
