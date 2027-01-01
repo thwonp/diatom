@@ -260,7 +260,10 @@ static void parse_line(char *line, diatom_msg *out)
 		else if (!strcmp(field, "slot")) snprintf(out->slot,  sizeof out->slot,  "%s", v);
 		else if (!strcmp(field, "resume"))
 			snprintf(out->resume, sizeof out->resume, "%s", v);
-		else if (!strcmp(field, "pad"))  out->dualshock = !strcmp(v, "dualshock");
+		else if (!strcmp(field, "pad")) {
+			out->dualshock = !strcmp(v, "dualshock");
+			out->analog    = !strcmp(v, "analog");
+		}
 		else if (!strcmp(field, "older"))
 			snprintf(out->older, sizeof out->older, "%s", v);
 		else if (!strcmp(field, "save"))

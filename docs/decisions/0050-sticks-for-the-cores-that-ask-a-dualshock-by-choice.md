@@ -33,6 +33,11 @@
   bump: without the key a game plays as it always has.
 - With a DualShock in the port the left stick is not folded onto the d-pad
   (ADR-0039). For every other game the fold stays.
+- Amended 2026-12-31 (TortOS plorpos-6m3j): `pad=analog` is the plain pad for a
+  game that reads the left stick itself (N64, Dreamcast, PSP). The stick is not
+  folded there either: those cores read the stick and the d-pad, so one push was
+  both. D-pad as Stick works only with `analog` or `dualshock`; a real stick
+  goes on working beside it.
 - The stick clicks reach the game as L3 and R3, with a DualShock only. One that
   is a held hotkey modifier or has a hotkey is hidden like any other button.
   They stay out of the button map, which SETMAP and INPUTS describe. This
