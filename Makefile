@@ -546,7 +546,7 @@ check-savefail: $(BUILD)/savefail-test
 $(BUILD)/savefail-test: test/savefail_test.c src/save.c src/replace.h src/diatom.h $(LZ4_DIR)/lz4.c
 	@mkdir -p $(BUILD)
 	cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g -Iinclude -Isrc -I$(LZ4_DIR) $(SAN_AU) \
-	   -fno-sanitize-recover=all -o $@ test/savefail_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
+	   -fno-sanitize-recover=all -DNOTSAVED_FILE='"$(BUILD)/notsaved"' -o $@ test/savefail_test.c src/save.c $(LZ4_DIR)/lz4.c -lpthread
 .PHONY: check-savefail
 
 # port/gkd.c's volume worker, its own lines, on a made-up wpctl

@@ -25,8 +25,18 @@ void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
 
 /* The card. In front of libc's; g_syncs counts the writes tried. A close fails only
  * straight after an fsync, so only for a file being written. */
-static atomic_bool g_bad_sync, g_bad_close;
+static atomic_bool g_bad_sync, g_bad_close, g_full;
 static atomic_int  g_syncs, g_synced_fd = -1;
+
+/* A full card takes the first bytes of a file, and then no more. */
+ssize_t write(int fd, const void *b, size_t n)
+{
+	if (g_full) {
+		if (lseek(fd, 0, SEEK_CUR) >= 20) { errno = ENOSPC; return -1; }
+		if (n > 20) n = 20;
+	}
+	return syscall(SYS_write, fd, b, n);
+}
 
 int fsync(int fd)
 {
@@ -289,6 +299,67 @@ static void test_damaged(void)
 	diatom_save_shutdown();
 }
 
+/* What the launcher finds to tell the player (TortOS plorpos-0spp.67). */
+static bool told(const char *want)
+{
+	char l[700] = "", all[700] = "";
+	FILE *f = fopen(NOTSAVED_FILE, "r");
+
+	if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
+	unlink(NOTSAVED_FILE);
+	if (*want) snprintf(all, sizeof all, "%s %s\n", want, want[1] == 't' ? g_state : g_srm);
+	return !strcmp(l, all);
+}
+
+static void test_told(void)
+{
+	start();
+	unlink(NOTSAVED_FILE);
+	CHECK(diatom_state_save(&g_core, g_state) && told(""), "told: nothing when it is saved");
+	state_read();
+	memcpy(g_file + 2048, g_file, g_len);
+
+	g_full = true;
+	CHECK(!diatom_state_save(&g_core, g_state) && told("state full"), "told: a state, the card full");
+	g_m.ram[0]++;
+	CHECK(diatom_state_save_lazy(&g_core, g_state), "told: an exit's, written behind");
+	diatom_state_wait();
+	CHECK(told("state full") && !tmp_left(g_state), "told: that one too");
+	g_full = false; state_read();
+	CHECK(!memcmp(g_file + 2048, g_file, g_len), "told: the older state is still there, whole");
+
+	g_bad_sync = true;
+	CHECK(!diatom_state_save(&g_core, g_state) && told("state error"), "told: a card that fails");
+	g_bad_sync = false;
+
+	g_full = true; game(7, 2);
+	CHECK(!diatom_save_now() && told("save full"), "told: the game's own save");
+	game(8, 2);
+	CHECK(!diatom_save_now() && told(""), "told: once, not at every try");
+	g_full = false;
+	CHECK(diatom_save_now() && get(g_srm) == 8 && told(""), "told: written when there is room");
+	g_full = true; game(9, 2);
+	CHECK(!diatom_save_now() && told("save full"), "told: and again the next time");
+	diatom_save_shutdown();
+	CHECK(told("save full") && get(g_srm) == 8, "told: and when the game ends without it");
+
+	g_full = false; start(); game(1, 2);
+	CHECK(diatom_save_now(), "told: again, saved");
+	g_full = true; game(2, 2);
+	CHECK(!diatom_state_save(&g_core, g_state), "told: a state and the save before it");
+	{
+		char l[700] = "", m[700] = "";
+		FILE *f = fopen(NOTSAVED_FILE, "r");
+
+		CHECK(f && fgets(l, sizeof l, f) && fgets(m, sizeof m, f) && !strncmp(l, "save ", 5) && !strncmp(m, "state ", 6),
+		      "told: both are said");
+		if (f) fclose(f);
+		unlink(NOTSAVED_FILE);
+	}
+	diatom_save_shutdown();
+	g_full = false;
+}
+
 int main(void)
 {
 	const char *tmp = getenv("TMPDIR");
@@ -305,6 +376,8 @@ int main(void)
 	test_refused();
 	test_ahead();
 	test_damaged();
+	test_told();
+	unlink(NOTSAVED_FILE);
 
 	{ char cmd[240]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir); if (system(cmd)) {} }
 	if (failures) { printf("savefail: %d FAILED\n", failures); return 1; }
