@@ -45,6 +45,24 @@ int main(void)
 	CHECK(f.down, "nor its lifting");
 	finger_up(&f, 1); until(false);
 
+	/* `tap3`: three fingers are the launcher's MENU. */
+	f.tap3 = true;
+	down(1, 300, 300); frame(); down(2, 400, 300); frame(); down(3, 500, 300);
+	finger_up(&f, 1); finger_up(&f, 2); finger_up(&f, 3);
+	for (n = 0; n < 10 && !f.down; n++) frame();
+	CHECK(!f.down, "three fingers, 17 ms apart, never reach the game");
+	down(1, 300, 300); finger_up(&f, 1);
+	CHECK(until(true) == 1, "a quick tap is still seen at once");
+	until(false);
+	down(1, 300, 300); n = until(true);
+	CHECK(n == 3, "a resting one after 45 ms");
+	down(2, 600, 600); finger_move(&f, 1, 320, 300); frame(); frame();
+	CHECK(f.down && f.px == 320, "a second finger is still nothing to a DS game");
+	down(3, 100, 100); frame();
+	CHECK(!f.down, "a third ends it");
+	finger_up(&f, 1); finger_up(&f, 2); finger_up(&f, 3);
+	f.tap3 = false;
+
 	/* The edge band. */
 	down(1, 300, 715); frame();
 	CHECK(!f.down, "at the bottom edge: held back");

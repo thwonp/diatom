@@ -3252,7 +3252,11 @@ static void ts_forget(void)
 bool diatom_port_finger(void) { return g_fin.down; }
 /* Not in a DS game (TortOS gesture_read), a pinch is the launcher's: the first
  * finger waits for a second. */
-void diatom_port_core_name(const char *name) { g_fin.hold = name && !strcmp(name, "PokeDaisy"); }
+void diatom_port_core_name(const char *name)
+{
+	g_fin.hold = name && !strcmp(name, "PokeDaisy");
+	g_fin.tap3 = true;   /* three fingers are the launcher's MENU (TortOS plorpos-vnkw.2) */
+}
 void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
 {
 	g_ds = ds;
