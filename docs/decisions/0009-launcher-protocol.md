@@ -101,7 +101,7 @@ RUN\tcore=/mnt/SDCARD/PlayOS/cores/fceumm_libretro.so\trom=/mnt/SDCARD/Roms/NES/
 | `READY proto=1 state=idle\|running` | sent on connect |
 | `RUNNING` | game is up; **Diatom owns the display** |
 | `EXIT reason=user\|error\|crash` | the game ran and stopped |
-| `STATES` | `on=0`, right before a `PAUSED`: this core has no save states (`retro_serialize_size` is 0), so the menu offers none; not sent for one that has (TortOS plorpos-prsg.3). And before an `EXIT`: no exit state was written (a core without states, one that ended by itself, a full card), so the last picture belongs to no state (plorpos-prsg.5) |
+| `STATES` | `on=0`, right before a `PAUSED`: this core has no save states (`retro_serialize_size` is 0, or `retro_has_states` where a core exports that: native PICO-8 needs 40 ms or more for its size), so the menu offers none; not sent for one that has (TortOS plorpos-prsg.3). And before an `EXIT`: no exit state was written (a core without states, one that ended by itself, a full card), so the last picture belongs to no state (plorpos-prsg.5) |
 | `TEXTBOX` | `on=0`, right before a `PAUSED`: this core has a text box but cannot say whether it is open ([ADR-0053](0053-a-core-says-its-text-box-is-open-the-launcher-types.md)) |
 | `STOPPING` | a `STOP` or a SIGTERM was taken: the frame loop is over and the exit saves are being written (TortOS plorpos-44vk); a launcher may stop treating the game as wedged |
 | `ERROR code= msg=` | `bios_missing`, `rom_unreadable`, `core_missing`, … |

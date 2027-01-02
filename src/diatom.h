@@ -87,6 +87,7 @@ typedef struct {
 	void   (*cheat_set)(unsigned, bool, const char *);
 	int    (*cheat_failed)(unsigned);                  /* not libretro's: our fake-08 has it */
 	unsigned (*text_box)(void);                        /* likewise, native PICO-8's: 0 cannot say, 1 closed, 2 open */
+	unsigned (*has_states)(void);                      /* likewise: serialize_size() != 0 at no cost, it reads all of PICO-8's memory */
 } diatom_core;
 
 /* zip.c - launcher libraries arrive zipped, one ROM per archive */
