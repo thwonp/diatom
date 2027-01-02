@@ -215,27 +215,64 @@ void diatom_saving_release(void) { saving_off(&g_saving); }
 static atomic_bool g_card_full;    /* the last write that failed: for want of room */
 static atomic_bool g_save_told[2]; /* the .srm, the .rtc: each said once, until it is written again */
 
-static void notsaved(const char *what, const char *path)
+static pthread_mutex_t g_told_mx = PTHREAD_MUTEX_INITIALIZER;
+
+static void notsaved_file(char *p, size_t n, const char *end)
 {
 #if defined(PLATFORM_ANDROID)
-	char p[1024];
+	snprintf(p, n, "%s/diatom.notsaved%s", getenv("TMPDIR") ? getenv("TMPDIR") : ".", end);
+#else
+	snprintf(p, n, "%s%s", NOTSAVED_FILE, end);
+#endif
+}
+
+static void notsaved(const char *what, const char *path)
+{
+	char  p[1024];
 	FILE *f;
 
-	snprintf(p, sizeof p, "%s/diatom.notsaved", getenv("TMPDIR") ? getenv("TMPDIR") : ".");
-	f = fopen(p, "ae");
-#else
-	FILE *f = fopen(NOTSAVED_FILE, "ae");   /* a line more: an exit can lose the save and the state */
-#endif
+	notsaved_file(p, sizeof p, "");
+	pthread_mutex_lock(&g_told_mx);
+	if ((f = fopen(p, "ae"))) {   /* a line more: an exit can lose the save and the state */
+		fprintf(f, "%s %s %s\n", what, g_card_full ? "full" : "error", path);
+		fclose(f);
+	}
+	pthread_mutex_unlock(&g_told_mx);
+}
 
-	if (!f) return;
-	fprintf(f, "%s %s %s\n", what, g_card_full ? "full" : "error", path);
-	fclose(f);
+/* The file at path is on the card after all: its lines go, the others' stay (pdroid-ru5.9). Away first, as the
+ * launcher reads it, so that a line is said by one of the two, never twice. Nothing left: no file, for to the
+ * launcher an empty one is a failure too. */
+static void notsaved_undo(const char *path)
+{
+	char   p[1024], mine[1024], l[1200];
+	size_t len = strlen(path);
+	FILE  *f, *out = NULL;
+	int    at;
+
+	notsaved_file(p, sizeof p, "");
+	notsaved_file(mine, sizeof mine, ".mine");
+	pthread_mutex_lock(&g_told_mx);
+	if (rename(p, mine) == 0 && (f = fopen(mine, "re"))) {
+		while (fgets(l, sizeof l, f)) {
+			at = 0;
+			sscanf(l, "%*s %*s %n", &at);
+			if (at && !strncmp(l + at, path, len) && !strcmp(l + at + len, "\n")) continue;
+			if (out || (out = fopen(p, "ae"))) fputs(l, out);
+		}
+		if (out) fclose(out);
+		fclose(f);
+		unlink(mine);
+	}
+	pthread_mutex_unlock(&g_told_mx);
 }
 
 static void save_told(bool ok, bool rtc)
 {
-	if (ok) g_save_told[rtc] = false;
-	else if (!atomic_exchange(&g_save_told[rtc], true)) notsaved("save", rtc ? g_rtc_path : g_sram_path);
+	const char *path = rtc ? g_rtc_path : g_sram_path;
+
+	if (ok) { g_save_told[rtc] = false; notsaved_undo(path); }
+	else if (!atomic_exchange(&g_save_told[rtc], true)) notsaved("save", path);
 }
 
 /* All of it: a card that fills up half way takes the first part without an error. */
@@ -1313,7 +1350,7 @@ static bool state_write(const char *path, uint8_t *buf, size_t total)
 	h.summed = 1;
 	state_sum(h, buf + sizeof h, total - sizeof h, h.sum);
 	memcpy(buf, &h, sizeof h);
-	if (write_file(path, buf, total)) return true;
+	if (write_file(path, buf, total)) { notsaved_undo(path); return true; }
 	notsaved("state", path);
 	return false;
 }

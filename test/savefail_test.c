@@ -360,6 +360,51 @@ static void test_told(void)
 	g_full = false;
 }
 
+/* The whole of it, and it stays. */
+static bool lines(const char *want)
+{
+	char all[2000];
+	FILE *f = fopen(NOTSAVED_FILE, "r");
+	size_t n = f ? fread(all, 1, sizeof all - 1, f) : 0;
+
+	all[n] = '\0';
+	if (f) fclose(f);
+	return !strcmp(all, want) && (f != NULL) == (*want != '\0');   /* an empty one is a notice too, to the launcher */
+}
+
+/* Written after all, before the launcher has read that it was not (pdroid-ru5.9): only that file's line goes. */
+static void test_untold(void)
+{
+	char other[260], want[1400];
+
+	snprintf(other, sizeof other, "%s/g.state2.state", g_dir);
+	start();
+	unlink(NOTSAVED_FILE);
+	g_bad_sync = true; game(2, 3);
+	CHECK(!diatom_state_save(&g_core, g_state) && !diatom_state_save(&g_core, other), "untold: the save, its clock and two states fail");
+	snprintf(want, sizeof want, "save error %s\nsave error %s\nstate error %s\nstate error %s\n", g_rtc, g_srm, g_state, other);
+	CHECK(lines(want), "untold: all four are said");
+	g_bad_sync = false;
+	CHECK(diatom_save_now() && get(g_srm) == 2, "untold: the save and the clock get there");
+	snprintf(want, sizeof want, "state error %s\nstate error %s\n", g_state, other);
+	CHECK(lines(want), "untold: the states are still said");
+	g_bad_sync = true;
+	CHECK(!diatom_state_save(&g_core, g_state), "untold: one of them fails again");
+	g_bad_sync = false;
+	CHECK(diatom_state_save_lazy(&g_core, g_state), "untold: and is then written behind");
+	diatom_state_wait();
+	snprintf(want, sizeof want, "state error %s\n", other);
+	CHECK(lines(want), "untold: both its lines are gone, the other state's is not");
+	CHECK(diatom_state_save(&g_core, other) && lines(""), "untold: the last one: no file");
+
+	g_bad_sync = true; game(4, 3);
+	CHECK(!diatom_save_now(), "untold: a save that fails");
+	g_bad_sync = false;
+	diatom_save_shutdown();
+	CHECK(get(g_srm) == 4 && lines(""), "untold: and is written at the exit");
+	unlink(other);
+}
+
 int main(void)
 {
 	const char *tmp = getenv("TMPDIR");
@@ -377,6 +422,7 @@ int main(void)
 	test_ahead();
 	test_damaged();
 	test_told();
+	test_untold();
 	unlink(NOTSAVED_FILE);
 
 	{ char cmd[240]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_dir); if (system(cmd)) {} }
