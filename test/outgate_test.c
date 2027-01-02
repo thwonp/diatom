@@ -2,6 +2,7 @@
  * or headset that has not taken its level, and never "default" on the Brick,
  * which is a DAC when there is one (TortOS plorpos-lxzb.48). The ports' own
  * audio_open and audio_set, cut out by the Makefile, on a made-up SDL. */
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,6 +47,9 @@ static int g_capped = -1;           /* the opens there were when the level was l
 static void gain_output(const char *pcm) { if (!pcm || !strstr(pcm, "CARD=")) g_capped = g_opens; }
 #ifdef TEST_BRICK
 static char g_audio_dev[128];
+static bool g_released;             /* let go while no game plays */
+static pthread_mutex_t g_rest_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_rest_cv = PTHREAD_COND_INITIALIZER;
 static void scan_park(void) {}
 void diatom_port_audio_get(char *out, size_t cap);
 #endif
@@ -84,6 +88,11 @@ int main(int argc, char **argv)
 	permit("bt_00_11_22_33_44_55", argv[0]);
 	audio_open(NULL);
 	ck(!strcmp(g_on, "Playback"), "a sink that died leaves the codec, not the default");
+	g_audio = 0; g_released = true; g_audio_dev[0] = g_on[0] = '\0';
+	ck(diatom_port_audio_set("Playback", at, sizeof at) && !strcmp(at, "Playback") && !g_on[0] && g_released,
+	   "let go: the codec named again stays let go");
+	permit(DAC, argv[0]);
+	ck(diatom_port_audio_set(DAC, at, sizeof at) && !strcmp(g_on, DAC) && !g_released, "a DAC then is opened at once");
 #else
 	ck(!audio_open_id(DAC) && !g_opens, "H700: a DAC without its level is not opened");
 	ck(audio_open_id("") && !strcmp(g_on, "default"), "the codec is");
