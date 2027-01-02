@@ -337,7 +337,7 @@ typedef struct {
 	 * how, and nothing in between reads it. Empty means the default. */
 	char device[128];
 	char dmode[32];        /* SETDISPLAY: a name from diatom_modes[] */
-	char dfilter[16];      /* SETDISPLAY: nearest | sharp */
+	char dfilter[16];      /* SETDISPLAY, RUN: nearest | sharp */
 	char dfill[16];        /* RUN, SETDISPLAY: aspect | stretch | integer, the DS's
 	                        * one-screen and Overlay layouts (plorpos-6ei.12) */
 	/* SETDISPLAY, ADR-0041: "none", or passes "path:nearest|linear:scale"

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /* Miyoo Mini Flip port (TortOS plorpos-f1p): SigmaStar SSD202D, no GPU.
  *
- * Video: the core's frame is scaled by the CPU (nearest) into the back page
- * of fb0 (752x560, 32-bit xRGB, three pages) and panned onto glass. No
+ * Video: MI_GFX scales the core's frame into the back page of fb0 (752x560,
+ * 32-bit xRGB, three pages), which is panned onto glass. It always smooths;
+ * for filter=nearest the CPU picks the pixels first (plorpos-c810). No
  * shaders - there is nothing to run them on; ADR-0041's chain carries two display filters instead
  * (scanlines) that the blitter draws (plorpos-f1p.75).
  *
@@ -1157,23 +1158,49 @@ static bool gfx_src(unsigned size)
 	return true;
 }
 
+/* The frame at the size it is shown, each pixel the nearest of the core's: MI_GFX interpolates whatever it scales and
+ * has no switch for it, so Crisp hands it a picture to copy 1:1 (TortOS plorpos-c810). Measured: a GBA frame to
+ * 752x501 takes 2 ms here. */
+static void fill_nearest(uint8_t *out, size_t row, int dw, int dh,
+                         const uint8_t *src, int w, int h, size_t pitch, unsigned bpp)
+{
+	int last_sy = -1;
+
+	for (int x = 0; x < dw; x++) g_xmap[x] = (uint32_t)((long)x * w / dw);
+	for (int y = 0; y < dh; y++, out += row) {
+		int sy = (int)((long)y * h / dh);
+		const uint8_t *in = src + (size_t)sy * pitch;
+
+		if (sy == last_sy) { memcpy(out, out - row, (size_t)dw * bpp); continue; }
+		last_sy = sy;
+		if (bpp == 2) for (int x = 0; x < dw; x++) ((uint16_t *)out)[x] = ((const uint16_t *)in)[g_xmap[x]];
+		else          for (int x = 0; x < dw; x++) ((uint32_t *)out)[x] = ((const uint32_t *)in)[g_xmap[x]];
+	}
+}
+
 static bool gfx_present(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt,
-                        diatom_rect d, int page)
+                        diatom_rect d, int page, bool crisp)
 {
 	unsigned bpp = fmt == DIATOM_PIX_RGB565 ? 2 : 4, row = (unsigned)w * bpp;
+	bool fx = g_fx != FX_OFF && d.h >= 2 * h;
 	mi_gfx_surface ss, ds;
 	mi_gfx_rect sr, dr;
 	mi_gfx_opt o;
 	unsigned short fence = 0;
 
-	if (!gfx_src(row * (unsigned)h)) return false;
+	if (d.w > (int)(sizeof g_xmap / sizeof g_xmap[0])) crisp = false;
+	if (crisp) row = ((unsigned)d.w * bpp + 15) & ~15u;
+	if (!gfx_src(row * (unsigned)(crisp ? d.h : h))) return false;
 	int si = g_src_i;
 	uint8_t *sv = g_src_virts[si];
 	gfx_fences *fs = &g_pfence[page];
 
 	g_src_i ^= 1;
 	fences_wait(&g_src_fence[si]);   /* two presents ago: long landed, but never write under a blit */
-	for (int y = 0; y < h; y++)
+	if (crisp) {
+		fill_nearest(sv, row, d.w, d.h, src, w, h, pitch, bpp);
+		w = d.w; h = d.h;
+	} else for (int y = 0; y < h; y++)
 		memcpy(sv + (size_t)y * row, (const uint8_t *)src + (size_t)y * pitch, row);
 	mi.flush(sv, row * (unsigned)h);
 	ss = (mi_gfx_surface){ g_src_phys[si], bpp == 2 ? MI_GFX_RGB565 : MI_GFX_ARGB8888,
@@ -1185,7 +1212,6 @@ static bool gfx_present(const void *src, int w, int h, size_t pitch, diatom_pixf
 	dr = (mi_gfx_rect){ (int)g_var.xres - d.x - d.w, (int)g_var.yres - d.y - d.h,
 	                    (unsigned)d.w, (unsigned)d.h };
 	mi_gfx_rect full = dr;
-	bool fx = g_fx != FX_OFF && d.h >= 2 * h;
 
 	if (fx) {
 		/* Scanlines: two panel rows lit, one dark, a fixed pitch of three whatever the scale (one panel row
@@ -1197,8 +1223,13 @@ static bool gfx_present(const void *src, int w, int h, size_t pitch, diatom_pixf
 		for (unsigned k = 0; k < 2; k++) {
 			unsigned rows = ((unsigned)full.h - k + 2) / 3;
 			mi_gfx_rect rk = { full.x, 0, full.w, rows };
-			mi_gfx_surface dk = ds;
+			mi_gfx_surface dk = ds, sk = ss;
 
+			if (crisp) {   /* the source's own rows for these, turned: every third, up from the last */
+				sk.phy += (unsigned long long)((unsigned)h - 1 - k - 3 * (rows - 1)) * row;
+				sk.h = sr.h = rows;
+				sk.stride = row * 3;
+			}
 			dk.phy = base + (unsigned long long)(full.y + (int)k) * g_fix.line_length;
 			dk.h = rows;
 			dk.stride = g_fix.line_length * 3;
@@ -1207,7 +1238,7 @@ static bool gfx_present(const void *src, int w, int h, size_t pitch, diatom_pixf
 			o.src_bld = 1;
 			o.dst_bld = 0;
 			o.rotate = MI_GFX_ROT180;
-			if (mi.gfx_blit(&ss, &sr, &dk, &rk, &o, &fence) != 0) return false;
+			if (mi.gfx_blit(&sk, &sr, &dk, &rk, &o, &fence) != 0) return false;
 			fs->f[fs->n++] = fence;
 		}
 		g_src_fence[si] = *fs;
@@ -1230,7 +1261,6 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	int back = free_page();
 	uint32_t *px;
 	size_t pitch_px = g_fix.line_length / 4;
-	(void)filter;
 
 	if (g_fbmem && g_vlock) {
 		static unsigned run;
@@ -1250,7 +1280,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	}
 	uint64_t t0 = diatom_port_now_us(), t1, t2;
 
-	if (!g_gfx || !gfx_present(src, w, h, pitch, fmt, dst, back)) {
+	if (!g_gfx || !gfx_present(src, w, h, pitch, fmt, dst, back, filter == DIATOM_FILTER_NEAREST)) {
 		page_fence_wait(back);   /* a blit that got queued before one failed */
 		scale(src, w, h, pitch, fmt, dst, px, pitch_px);
 	}

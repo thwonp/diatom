@@ -538,6 +538,9 @@ static int           g_base_w, g_base_h;
 static bool          g_geom_follow;   /* the core's SET_GEOMETRY always re-derives the rect (PokeDaisy) */
 static double        g_base_aspect;
 static int           g_mode;
+#ifndef DIATOM_FILTER_DEFAULT
+#define DIATOM_FILTER_DEFAULT "nearest"
+#endif
 static diatom_filter g_filter;
 
 /* The shader chain as last applied, kept in the protocol's own words so
@@ -3428,7 +3431,7 @@ int main(int argc, char **argv)
 	 * is its whole interface, and full use of it beat both the letterbox and
 	 * the crop. nearest because sharp earned nothing visible at these factors
 	 * and is the only thing that has made this loop miss a frame. */
-	const char *display = "stretch", *filter = "nearest";
+	const char *display = "stretch", *filter = DIATOM_FILTER_DEFAULT;
 	const char *state_load = NULL, *older = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
 	const char *shots = NULL, *bezel = NULL;
 	const char *preview_path = NULL, *cheevos_path = NULL, *cheats_path = NULL;
@@ -3653,6 +3656,9 @@ int main(int argc, char **argv)
 			 * 2026-10-25). Unknown or absent: the start mode, as before. */
 			for (int k = 0; m.dmode[0] && k < diatom_mode_count; k++)
 				if (!strcmp(diatom_modes[k].name, m.dmode)) { sn.mode = k; break; }
+			/* Its filter the same way (TortOS plorpos-c810). */
+			if      (!strcmp(m.dfilter, "nearest")) sn.filter = DIATOM_FILTER_NEAREST;
+			else if (!strcmp(m.dfilter, "sharp"))   sn.filter = DIATOM_FILTER_SHARP;
 			/* Its fill the same way, for the same first frames; unknown or
 			 * absent keeps the last. */
 			{

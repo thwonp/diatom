@@ -157,6 +157,8 @@ ifeq ($(PORT),miyoo)
   # plorpos-f1p.45: no rewind for a core whose state is bigger than this (PS1).
   CFLAGS  += -DDIATOM_REWIND_MAX_STATE_BYTES='(2u * 1024 * 1024)'
   CFLAGS  += -DDIATOM_REWIND_BUDGET_BYTES='(8u * 1024 * 1024)'
+  # MI_GFX's own smooth scaling unless the launcher asks for nearest (TortOS plorpos-c810).
+  CFLAGS  += -DDIATOM_FILTER_DEFAULT='"sharp"'
   # Rewind starts OFF, as on every other port: the launcher's rewindspeed
   # defaults to 0 but its SETREWINDSPEED follows RUN and did not always win, so
   # PS1 ran with a 15-frame capture, +27 MB, and was OOM-killed after a big
