@@ -29,6 +29,15 @@
 #define GL_PIXEL_UNPACK_BUFFER         0x88EC
 #define GL_PIXEL_UNPACK_BUFFER_BINDING 0x88EF
 #endif
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH  0x0D02
+#define GL_PACK_SKIP_ROWS   0x0D03
+#define GL_PACK_SKIP_PIXELS 0x0D04
+#endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER         0x88EB
+#define GL_PIXEL_PACK_BUFFER_BINDING 0x88ED
+#endif
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
 #endif
@@ -494,6 +503,33 @@ static void unpack_end(void)
 	for (i = 0; i < 4; i++) p_glPixelStorei(UNPACK[i], g_unpack[i]);
 }
 
+/* The same for glReadPixels, which would write into a core's buffer, or past
+ * the end of ours with the core's rows and skips (pdroid-ru5.12). */
+static const unsigned PACK[4] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
+static int g_pack[4], g_pack_buf;
+
+static void pack_begin(void)
+{
+	int i;
+
+	if (!g_es3 || !g_hw_fbo) { p_glPixelStorei(GL_PACK_ALIGNMENT, 4); return; }
+	p_glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &g_pack_buf);
+	p_glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	for (i = 0; i < 4; i++) {
+		p_glGetIntegerv(PACK[i], &g_pack[i]);
+		p_glPixelStorei(PACK[i], i ? 0 : 4);
+	}
+}
+
+static void pack_end(void)
+{
+	int i;
+
+	if (!g_es3 || !g_hw_fbo) return;
+	p_glBindBuffer(GL_PIXEL_PACK_BUFFER, (unsigned)g_pack_buf);
+	for (i = 0; i < 4; i++) p_glPixelStorei(PACK[i], g_pack[i]);
+}
+
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt)
 {
 	bool fresh = w != g_src_w || h != g_src_h || fmt != g_src_fmt;
@@ -593,6 +629,7 @@ void gkdgl_hw_down(void)
 		? (void (*)(int, const unsigned *))g_getproc("glDeleteRenderbuffers") : NULL;
 
 	unpack_begin();   /* and no end: the core is gone, the context stays for the next game */
+	pack_begin();
 	if (g_hw_fbo) p_glDeleteFramebuffers(1, &g_hw_fbo);
 	if (g_hw_tex) p_glDeleteTextures(1, &g_hw_tex);
 	if (g_hw_rb && del_rb) del_rb(1, &g_hw_rb);
@@ -642,8 +679,9 @@ bool gkdgl_read_frame(int w, int h, uint8_t *rgba)
 	while (p_glGetError() != GL_NO_ERROR) { }
 	/* The frame texture is top row first, and so is GL's row 0 of it. */
 	p_glBindFramebuffer(GL_FRAMEBUFFER, g_src_fbo);
-	p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	pack_begin();
 	p_glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	pack_end();
 	ok = p_glGetError() == GL_NO_ERROR;
 	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	return ok;
@@ -658,12 +696,13 @@ bool gkdgl_frame_black(int w, int h)
 
 	if (!g_src_fbo || w != g_src_w || h != g_src_h || w > 2048) return false;
 	p_glBindFramebuffer(GL_FRAMEBUFFER, g_src_fbo);
-	p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	pack_begin();
 	for (y = h / 32; black && y < h; y += h / 16 + 1) {
 		memset(row, 255, sizeof row);   /* a failed read is not black */
 		p_glReadPixels(0, y, w, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
 		for (i = 0; black && i < w * 4; i++) black = (i & 3) == 3 || row[i] < 16;
 	}
+	pack_end();
 	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	return black;
 }
@@ -955,7 +994,6 @@ bool gkdgl_read(int sw, int sh, uint8_t *rgba)
 
 	while (p_glGetError() != GL_NO_ERROR) { }
 	p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
 	if (g_rot90) {
 		/* The panel read whole (sh wide, sw tall), then turned back: picture
 		 * (x, y) from the top is panel GL pixel (y, x). */
@@ -963,7 +1001,9 @@ bool gkdgl_read(int sw, int sh, uint8_t *rgba)
 		int x;
 
 		if (!ph) return false;
+		pack_begin();
 		p_glReadPixels(0, 0, sh, sw, GL_RGBA, GL_UNSIGNED_BYTE, ph);
+		pack_end();
 		if (p_glGetError() != GL_NO_ERROR) { free(ph); return false; }
 		for (y = 0; y < sh; y++)
 			for (x = 0; x < sw; x++)
@@ -971,7 +1011,9 @@ bool gkdgl_read(int sw, int sh, uint8_t *rgba)
 		free(ph);
 		return true;
 	}
+	pack_begin();
 	p_glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	pack_end();
 	if (p_glGetError() != GL_NO_ERROR) return false;
 	/* GL reads bottom row first. */
 	tmp = malloc(row);
