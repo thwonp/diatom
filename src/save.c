@@ -1061,7 +1061,8 @@ static bool play_read(const char *path, uint64_t *h)
 #endif
 
 /* Names, sizes and dates, in any order. Not Diatom's own .srm and .rtc, which
- * SRM_TAG and the state answer for, nor what starts with a dot (Syncthing's). */
+ * SRM_TAG and the state answer for, nor what starts with a dot (Syncthing's),
+ * nor PPSSPP's PSP/Cheats, where the codes that are on go at a start. */
 static bool play_walk(const char *dir, uint64_t seed, int depth, uint64_t *sum)
 {
 	char path[1600];
@@ -1077,6 +1078,7 @@ static bool play_walk(const char *dir, uint64_t seed, int depth, uint64_t *sum)
 
 		if (n[0] == '.' || strstr(n, ".srm") || strstr(n, ".rtc")) continue;
 		ok = snprintf(path, sizeof path, "%s/%s", dir, n) < (int)sizeof path && lstat(path, &st) == 0;
+		if (ok && S_ISDIR(st.st_mode) && !strcmp(n, "Cheats")) continue;
 		if (ok && S_ISDIR(st.st_mode)) ok = depth < 8 && play_walk(path, h, depth + 1, sum);
 		else if (ok) {
 			int64_t v[2] = { st.st_size, st.st_mtime / 2 };
