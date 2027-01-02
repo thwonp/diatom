@@ -17,6 +17,14 @@
 #ifndef GL_UNPACK_ROW_LENGTH
 #define GL_UNPACK_ROW_LENGTH 0x0CF2   /* GLES 3.0 core; gl2.h predates it */
 #endif
+#ifndef GL_UNPACK_SKIP_ROWS
+#define GL_UNPACK_SKIP_ROWS   0x0CF3
+#define GL_UNPACK_SKIP_PIXELS 0x0CF4
+#endif
+#ifndef GL_PIXEL_UNPACK_BUFFER
+#define GL_PIXEL_UNPACK_BUFFER         0x88EC
+#define GL_PIXEL_UNPACK_BUFFER_BINDING 0x88EF
+#endif
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
 #endif
@@ -50,6 +58,7 @@
 	X(PFNGLTEXIMAGE2DPROC,              glTexImage2D) \
 	X(PFNGLTEXSUBIMAGE2DPROC,           glTexSubImage2D) \
 	X(PFNGLPIXELSTOREIPROC,             glPixelStorei) \
+	X(PFNGLGETINTEGERVPROC,             glGetIntegerv) \
 	X(PFNGLGENFRAMEBUFFERSPROC,         glGenFramebuffers) \
 	X(PFNGLDELETEFRAMEBUFFERSPROC,      glDeleteFramebuffers) \
 	X(PFNGLBINDFRAMEBUFFERPROC,         glBindFramebuffer) \
@@ -104,6 +113,7 @@ static unsigned g_src;         /* the frame */
 static int      g_src_w, g_src_h;
 static diatom_pixfmt g_src_fmt;
 static bool     g_bgra;        /* EXT_texture_format_BGRA8888 */
+static bool     g_es3;
 static uint8_t *g_swiz;        /* XRGB8888 -> RGBA when it is missing */
 static size_t   g_swiz_cap;
 static unsigned g_frame;
@@ -316,7 +326,7 @@ bool gkdgl_init_with(void *(*getproc)(const char *name))
 		 1,  1,  1, 1,
 	};
 	char err[512];
-	const char *ext;
+	const char *ext, *ver;
 
 #define X(type, name) \
 	if (!(p_##name = (type)getproc(#name))) { \
@@ -327,6 +337,8 @@ bool gkdgl_init_with(void *(*getproc)(const char *name))
 
 	ext = (const char *)p_glGetString(GL_EXTENSIONS);
 	g_bgra = ext && strstr(ext, "GL_EXT_texture_format_BGRA8888");
+	ver = (const char *)p_glGetString(GL_VERSION);
+	g_es3 = ver && !strncmp(ver, "OpenGL ES ", 10) && atoi(ver + 10) >= 3;
 
 	g_copy.prog = build_program(COPY_SRC, err, sizeof err);
 	if (!g_copy.prog) { fprintf(stderr, "gkdgl: copy pass: %s\n", err); return false; }
@@ -448,6 +460,36 @@ static void reset_state(void)
 	p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
+/* Where and how a texture's pixels are read from, as a HW-render core may have
+ * left it: with a buffer of its own bound, every glTexImage2D here would read
+ * that, one without pixels too (pdroid-ru5.11). GL's defaults between these
+ * two, then the core's again. Does nothing without such a core, nor on GLES 2,
+ * which has no such buffer and no such core (gkdgl_from_fbo is GLES 3). */
+static const unsigned UNPACK[4] = { GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS };
+static int g_unpack[4], g_unpack_buf;
+
+static void unpack_begin(void)
+{
+	int i;
+
+	if (!g_es3 || !g_hw_fbo) return;
+	p_glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &g_unpack_buf);
+	p_glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+	for (i = 0; i < 4; i++) {
+		p_glGetIntegerv(UNPACK[i], &g_unpack[i]);
+		p_glPixelStorei(UNPACK[i], i ? 0 : 4);
+	}
+}
+
+static void unpack_end(void)
+{
+	int i;
+
+	if (!g_es3 || !g_hw_fbo) return;
+	p_glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (unsigned)g_unpack_buf);
+	for (i = 0; i < 4; i++) p_glPixelStorei(UNPACK[i], g_unpack[i]);
+}
+
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt)
 {
 	bool fresh = w != g_src_w || h != g_src_h || fmt != g_src_fmt;
@@ -487,6 +529,7 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 	if (g_hw_fbo) reset_state();   /* the host's own picture before a HW core's first (TortOS plorpos-0spp.72) */
 	p_glActiveTexture(GL_TEXTURE0);
 	p_glBindTexture(GL_TEXTURE_2D, g_src);
+	unpack_begin();
 	p_glPixelStorei(GL_UNPACK_ALIGNMENT, bpp == 2 ? 2 : 4);
 	p_glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
 	if (fresh) {
@@ -498,6 +541,7 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 		p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, efmt, type, pix);
 	}
 	p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	unpack_end();
 }
 
 bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left)
@@ -513,7 +557,9 @@ bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left)
 		p_glBindTexture(GL_TEXTURE_2D, g_src);
 		p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		unpack_begin();
 		p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		unpack_end();
 		if (!g_src_fbo) p_glGenFramebuffers(1, &g_src_fbo);
 		p_glBindFramebuffer(GL_FRAMEBUFFER, g_src_fbo);
 		p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_src, 0);
@@ -542,6 +588,7 @@ void gkdgl_hw_down(void)
 	void (*del_rb)(int, const unsigned *) = g_getproc
 		? (void (*)(int, const unsigned *))g_getproc("glDeleteRenderbuffers") : NULL;
 
+	unpack_begin();   /* and no end: the core is gone, the context stays for the next game */
 	if (g_hw_fbo) p_glDeleteFramebuffers(1, &g_hw_fbo);
 	if (g_hw_tex) p_glDeleteTextures(1, &g_hw_tex);
 	if (g_hw_rb && del_rb) del_rb(1, &g_hw_rb);
@@ -607,7 +654,9 @@ static bool ensure_target(pass *ps, int w, int h)
 	p_glBindTexture(GL_TEXTURE_2D, ps->tex);
 	p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	unpack_begin();
 	p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	unpack_end();
 	p_glGenFramebuffers(1, &ps->fbo);
 	p_glBindFramebuffer(GL_FRAMEBUFFER, ps->fbo);
 	p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ps->tex, 0);
@@ -801,6 +850,7 @@ static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 	}
 	p_glActiveTexture(GL_TEXTURE0);
 	p_glBindTexture(GL_TEXTURE_2D, tex);
+	unpack_begin();
 	p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 	p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 	if (fresh) {
@@ -810,6 +860,7 @@ static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 	} else {
 		p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, pix);
 	}
+	unpack_end();
 }
 
 void gkdgl_bezel(const uint32_t *xrgb, int w, int h)
