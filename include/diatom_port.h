@@ -63,6 +63,7 @@ typedef struct {
 	bool present_blocks;        /* does present() wait for vblank? */
 	bool mic;                   /* has a microphone: diatom_port_mic_* work */
 	bool split;                 /* draws a DS split itself (diatom_port_split) */
+	bool split_panels;          /* and each screen fills a panel of its own: no bars */
 } diatom_port_caps;
 
 /* Canonical Diatom buttons. Buttons only; the axes are diatom_port_sticks (ADR-0050).
@@ -190,10 +191,10 @@ uint64_t diatom_port_blit_us(void);
  * that looks like a design choice. */
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms);
 
-/* What the bars around the picture show instead of black, ADR-0055: an opaque
- * XRGB8888 image of the whole surface, drawn under the picture and everything
- * else, or NULL for black. Shown from the next new frame on. BORROWED, until the
- * next call. */
+/* What the bars around the picture, or a DS split's two, show instead of black,
+ * ADR-0055: an opaque XRGB8888 image of the whole surface, drawn under the picture
+ * and everything else, or NULL for black. Shown from the next new frame on.
+ * BORROWED, until the next call. */
 void diatom_port_bezel(const uint32_t *xrgb);
 
 /* A shader chain, ADR-0041: up to three GLSL passes between the frame and the

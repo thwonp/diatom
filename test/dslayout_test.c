@@ -76,6 +76,36 @@ int main(void)
 		r = diatom_ds_big_rect(200, 150, DIATOM_FILL_INTEGER);
 		CHECK(r.w == 200 && r.h == 150, "under 1x: falls back to 4:3 fit");
 	}
+	{       /* the box round the screens, for the bars (ADR-0055) */
+		const diatom_rect dst = { 1, 2, 3, 4 };
+		diatom_rect b;
+#define BOX(mode, sw, sh, fill, split) (b = diatom_ds_box(DIATOM_SCALE_##mode, 256, 384, sw, sh, DIATOM_FILL_##fill, split, dst))
+#define IS(X, Y, W, H) (b.x == X && b.y == Y && b.w == W && b.h == H)
+		BOX(DS_A, 1600, 1440, ASPECT, true);
+		CHECK(IS(32, 0, 1536, 1440), "box, GKD Focus Top: both screens");
+		BOX(DS_A_SWAP, 1600, 1440, ASPECT, true);
+		CHECK(IS(32, 0, 1536, 1440), "box, GKD Focus Bottom: the same");
+		BOX(DS_B, 1600, 1440, ASPECT, true);
+		CHECK(IS(320, 0, 960, 1440), "box, GKD Even Split");
+		BOX(DS_A, 720, 720, ASPECT, true);
+		CHECK(IS(0, 0, 720, 720), "box, Rotate Focus Top: no bar");
+		BOX(DS_B, 720, 720, ASPECT, true);
+		CHECK(IS(120, 0, 480, 720), "box, Rotate Even Split");
+		BOX(DS_B, 480, 800, ASPECT, false);
+		CHECK(IS(1, 2, 3, 4), "box, no split: the frame's own rect");
+		BOX(DS_TOP, 1600, 1440, INTEGER, true);
+		CHECK(IS(1, 2, 3, 4), "box, one screen: its own rect");
+		BOX(ASPECT_FIT, 1600, 1440, ASPECT, true);
+		CHECK(IS(1, 2, 3, 4), "box, not a DS layout: the frame's own rect");
+		BOX(DS_TOP_FOCUS, 1024, 768, ASPECT, false);
+		CHECK(IS(0, 96, 1024, 576), "box, Brick top focus");
+		BOX(DS_BOTTOM_FOCUS, 1024, 768, ASPECT, false);
+		CHECK(IS(0, 96, 1024, 576), "box, Brick bottom focus");
+		BOX(DS_TOP_OVERLAY, 720, 480, ASPECT, false);
+		CHECK(IS(40, 0, 640, 480), "box, RG SP overlay: the big screen");
+		BOX(DS_BOTTOM_OVERLAY, 1600, 1440, INTEGER, true);
+		CHECK(IS(32, 144, 1536, 1152), "box, GKD overlay, integer");
+	}
 	printf(failures ? "FAILED\n" : "all ok\n");
 	return failures != 0;
 }

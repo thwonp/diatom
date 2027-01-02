@@ -52,7 +52,9 @@ def shot(mode, d, aspect="1.1111111"):
     b = open(bmp, "rb").read()
     at, pitch = struct.unpack_from("<I", b, 10)[0], (W * 3 + 3) & ~3
     # shot.c writes the top row first.
-    def px(x, y): return int.from_bytes(b[at + y * pitch + x * 3:][:3], "little")
+    def px(x, y):
+        i = at + y * pitch + x * 3
+        return int.from_bytes(b[i:i + 3], "little")
     return px, r.returncode, r.stdout.decode()
 
 def around(px, x, y, w, h):
@@ -133,6 +135,27 @@ check("a tall picture, as an arcade game's: sides", shot("aspect", d, "0.75")[0]
 px, rc, log = shot("stretch", d)
 check("stretch: no bar, not a word", (rc, "bezel:" in log), (0, False))
 
+# ---- a DS's frame, 256x384 ---------------------------------------------------
+def near(px, x, y, w, h):
+    """What touches the picture, and nothing of it is in the bars."""
+    return tuple(c for c, bar in zip(around(px, x, y, w, h), (x, x + w < W, y, y + h < H)) if bar)
+def whole(px, x, y, w, h): return [px(x + i, y + j) for j in range(0, h, 3) for i in range(0, w, 3)]
+ds = put("ds", "art.bez", bez(420, 320, (10, 10, 400, 300)))
+ENV["STUBCORE_DS"] = "1"
+# Single is 960x720 here, no bar. Focus is 768x576 and 192 wide at its right; no split on this port, so B is the
+# frame whole. Overlay has bars with an Integer fill only, below.
+for mode, box, sides in (("ds-topfocus", (0, 72, 960, 576), (GREEN, WHITE)), ("ds-bottomfocus", (0, 72, 960, 576), (GREEN, WHITE)),
+                         ("ds-b", (240, 0, 480, 720), (RED, BLUE)), ("ds-a", (240, 0, 480, 720), (RED, BLUE)),
+                         ("integer", (352, 168, 256, 384), (RED, BLUE, GREEN, WHITE)),
+                         ("ds-top", (0, 0, 960, 720), ()), ("ds-topoverlay", (0, 0, 960, 720), ())):
+    off, on = (shot(mode, x, "0.6666667")[0] for x in ("", ds))
+    check(f"{mode}: the bars have the art", near(on, *box), sides)
+    check("  and the screens are as without", whole(on, *box) == whole(off, *box), True)
+    check("  which has black bars", near(off, *box), (0,) * len(sides))
+small = shot("ds-topfocus", ds)[0]
+check("focus: black beside the small screen", extent(small, 768, 72, 192, 431), None)
+del ENV["STUBCORE_DS"]
+
 # ---- refused ---------------------------------------------------------------
 win = (40, 20, 320, 200)
 ok = bez(400, 300, win)
@@ -153,13 +176,18 @@ other = put("gbc", "side.bez", one(BLUE))
 
 # ---- the launcher's side ---------------------------------------------------
 LOG, SOCK = f"{T}/log", f"{T}/sock"
-p = subprocess.Popen([BIN, "--socket", SOCK, "--save", T], env=ENV, stdout=open(LOG, "w"), stderr=subprocess.STDOUT)
-atexit.register(p.kill)
-for _ in range(100):
-    if os.path.exists(SOCK): break
-    time.sleep(0.05)
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(SOCK); s.settimeout(20)
-f = s.makefile("rb")
+def launch(**env):
+    global p, s, f, seen
+    seen = 0
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    p = subprocess.Popen([BIN, "--socket", SOCK, "--save", T], env=dict(ENV, **env), stdout=open(LOG, "w"),
+                         stderr=subprocess.STDOUT)
+    atexit.register(p.kill)
+    for _ in range(100):
+        if os.path.exists(SOCK): break
+        time.sleep(0.05)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(SOCK); s.settimeout(20)
+    f = s.makefile("rb")
 
 def send(m, verb):
     s.sendall((m + "\n").encode())
@@ -168,7 +196,6 @@ def send(m, verb):
         if not l: raise SystemExit("diatom went away")
         if l.split("\t")[0].strip() == verb: return l
 
-seen = 0
 def said():
     """What was put up since last time, from the log."""
     global seen
@@ -176,6 +203,7 @@ def said():
     new, seen = ls[seen:], len(ls)
     return [l.replace(T + "/", "").split(" in ")[0] for l in new]
 
+launch()
 INT, ASP = "gb/side.bez, round 768x672", "gb/side.bez, round 800x720"
 send(f"RUN\tcore={CORE}\tmode=integer\tbezel={good}", "RUNNING")
 check("RUN bezel=", said(), [INT])
@@ -201,4 +229,62 @@ send(f"SETBEZEL\tpath={good}", "DISPLAY")
 check("in play too, and read again", said(), [ASP])
 s.sendall(b"QUIT\n")
 check("quits cleanly", p.wait(20), 0)
+
+# ---- a DS's layouts in play ------------------------------------------------
+# One Diatom, every layout in turn with the bezel on, then off: on the glass each time, from test/glass.c.
+def glass():
+    """px(x, y) of the next picture shown."""
+    open(f"{T}/glass.want", "w").close()
+    for _ in range(400):
+        if not os.path.exists(f"{T}/glass.want"): break
+        time.sleep(0.02)
+    b = open(f"{T}/glass", "rb").read()
+    def px(x, y):
+        i = (y * W + x) * 3
+        return int.from_bytes(b[i:i + 3], "big")
+    return px
+def bars(px, x, y, w, h): return [px(i, j) for j in range(0, H, 3) for i in range(0, W, 3)
+                                  if not (x <= i < x + w and y <= j < y + h)]
+
+FULL, FOCUS, INSET = (0, 0, 960, 720), (0, 72, 960, 576), (96, 72, 768, 576)
+STEPS = (("mode=ds-topoverlay\tfill=aspect", FULL), ("mode=ds-topoverlay\tfill=integer", INSET),
+         ("mode=ds-bottomoverlay", INSET), ("mode=ds-topfocus", FOCUS), ("mode=ds-bottomfocus", FOCUS),
+         ("mode=ds-top", INSET), ("mode=ds-bottom", INSET), ("mode=ds-b", (240, 0, 480, 720)),
+         ("mode=ds-bottomoverlay", INSET), ("mode=ds-bottomoverlay\tfill=stretch", FULL),
+         ("mode=ds-topfocus\tfill=aspect", FOCUS))
+DS = dict(STUBCORE_DS="1", STUBCORE_ASPECT="0.6666667", LD_PRELOAD=f"{ROOT}/build/desktop/glass.so", GLASS=f"{T}/glass")
+launch(**DS)
+send(f"RUN\tcore={CORE}\tmode=ds-topoverlay", "RUNNING")
+def walk():
+    got = []
+    for m, box in STEPS:
+        rect = send(f"SETDISPLAY\t{m}", "DISPLAY").split("\t")[3]
+        got.append((rect, glass()))
+    return got
+off = walk()
+check("off: nothing is fitted", said(), [])
+send(f"SETBEZEL\tpath={ds}", "DISPLAY")
+on = walk()
+check("fitted once per box", said(), [f"ds/art.bez, round {w}x{h}" for w, h in
+                                      ((960, 576), (768, 576), (960, 576), (768, 576), (480, 720), (768, 576), (960, 576))])
+for (m, box), (r0, a), (r1, b) in zip(STEPS, off, on):
+    m = m.replace("\t", " ")
+    want = ((RED, BLUE) if box[0] else ()) + ((GREEN, WHITE) if box[1] else ())
+    check(f"{m}: art in the bars, screens and rect= as without, and black without",
+          (near(b, *box), set(bars(b, *box)) <= {RED, BLUE, GREEN, WHITE, 0}, whole(b, *box) == whole(a, *box), r1 == r0,
+           any(bars(a, *box))), (want, True, True, True, False))
+send("SETBEZEL\tpath=", "DISPLAY")
+px = glass()
+check("off again: as it was", [px(x, y) for y in range(0, H, 3) for x in range(0, W, 3)],
+      [off[-1][1](x, y) for y in range(0, H, 3) for x in range(0, W, 3)])
+s.sendall(b"QUIT\n"); p.wait(20)
+
+# A game that sends no new frame gets the bars all the same, and loses none of its picture.
+launch(**dict(DS, STUBCORE_DS="dupe"))
+send(f"RUN\tcore={CORE}\tmode=ds-topfocus", "RUNNING")
+time.sleep(1)
+send(f"SETBEZEL\tpath={ds}", "DISPLAY")
+px = glass()
+check("no new frame: bars and screens", (near(px, *FOCUS), whole(px, *FOCUS) == whole(off[-1][1], *FOCUS)), ((GREEN, WHITE), True))
+s.sendall(b"QUIT\n"); p.wait(20)
 sys.exit(f"{len(fails)} failed" if fails else 0)

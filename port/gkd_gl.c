@@ -748,6 +748,7 @@ void gkdgl_draw_split(int sw, int sh, diatom_rect top, diatom_rect bot, bool lin
 	p_glClearColor(0, 0, 0, 1);
 	p_glClear(GL_COLOR_BUFFER_BIT);
 	if (!g_src_w) return;
+	if (g_bezel) bezel_draw(sw, sh);
 	/* The Overlays (plorpos-6ei.5): rects that overlap - the big one first,
 	 * the small one over it at 80% (constant alpha, nothing per pixel). */
 	bool over = top.x < bot.x + bot.w && bot.x < top.x + top.w

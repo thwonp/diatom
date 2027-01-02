@@ -278,7 +278,7 @@ void diatom_bezel_dir(const char *dir)
 	g_sw = -1;     /* pick again */
 }
 
-void diatom_bezel_pick(int sw, int sh, diatom_rect pic)
+bool diatom_bezel_pick(int sw, int sh, diatom_rect pic)
 {
 	const bool bars = pic.w > 0 && pic.h > 0
 	                  && (pic.x > 0 || pic.y > 0 || pic.x + pic.w < sw || pic.y + pic.h < sh);
@@ -286,7 +286,7 @@ void diatom_bezel_pick(int sw, int sh, diatom_rect pic)
 	uint32_t *old = g_px;
 	char msg[1300];
 
-	if (sw == g_sw && sh == g_sh && !memcmp(&pic, &g_pic, sizeof pic)) return;
+	if (sw == g_sw && sh == g_sh && !memcmp(&pic, &g_pic, sizeof pic)) return g_px != NULL;
 	g_sw = sw;
 	g_sh = sh;
 	g_pic = pic;
@@ -306,4 +306,5 @@ void diatom_bezel_pick(int sw, int sh, diatom_rect pic)
 	}
 	if (g_px || old) diatom_port_bezel(g_px);
 	free(old);
+	return g_px != NULL;
 }
