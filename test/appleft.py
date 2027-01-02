@@ -155,9 +155,46 @@ def cut():
         check("told to end by the system, in play: none", not os.path.exists(mark))
         d.close()
 
+def late():
+    """The .srm fails where the state after it is written, and gets to the card later: the state has that save (pdroid-ru5.10)."""
+    print("the save written after the state that has it")
+    with tempfile.TemporaryDirectory(prefix="diatom-appleft-") as tmp:
+        st, slot, rom, srm = f"{tmp}/game.state", f"{tmp}/game.1.state", f"{tmp}/game.bin", f"{tmp}/game.srm"
+        open(rom, "w").write("x")
+        def start():
+            d = Diatom(tmp)
+            d.got = d.ask(f"RUN\tcore={STUB}\trom={rom}\texit_state={st}\tresume={st}\tolder={slot}", "RUNNING")
+            d.ask("RESET", "RESETDONE"); time.sleep(1)      # past frame 30: the .srm's byte, and one
+            return d
+        def came(d): return "state: restored" in d.log(), any(l.startswith("NOTICE\tcode=save_newer\t") for l in d.got)
+        def left(d, was):
+            os.mkdir(srm + ".tmp"); d.file("background", True)
+            got = d.ask(None, "SAVED")[-1:]
+            os.rmdir(srm + ".tmp")
+            return got == [f"SAVED\tpath={st}"] and battery(tmp) == was
+        d = start()
+        check("no .srm yet: the state is written, it is not", left(d, None))
+        d.ask("STOP", "EXIT"); d.close()
+        check("  it is at the exit", battery(tmp) == 1)
+        d = start()
+        check("  resumed", came(d) == (True, False), d.got)
+        check("an older .srm: the same", left(d, 1))
+        d.close(); d = start()
+        check("  ended there, the older one still on the card: resumed", came(d) == (True, False), d.got)
+        left(d, 1); d.ask("FLUSH", "FLUSHED"); d.close()
+        check("  written by a FLUSH, then ended", battery(tmp) == 2)
+        d = start()
+        check("  resumed", came(d) == (True, False), d.got)
+        left(d, 2); d.ask("STOP", "EXIT"); d.close()
+        with open(srm, "r+b") as f: f.write(b"\x09")
+        d = start()
+        check("  another save since: not resumed, and said", came(d) == (False, True) and os.path.exists(slot), d.got)
+        d.close()
+
 run("a core with states", True, True)
 run("a core without, an exit state named, as the launcher does", False, True)
 run("a core without, none named", False, False)
 cut()
+late()
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

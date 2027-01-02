@@ -68,7 +68,10 @@ struct state_header {
 	char     magic[8];
 	uint32_t version;
 	uint32_t payload;
-	char     core_name[42];
+	char     core_name[34];
+	/* The save memory in the state, hashed as the .srm it will be; zeros when
+	 * not known. The name's too: an older Diatom passes it by. */
+	uint8_t  srm_own[8];
 	/* 1: sum is state_sum() of the file (TortOS plorpos-287p). The end of the
 	 * name too, so a Diatom from before it reads the state and passes it by. */
 	uint8_t  summed;
@@ -85,7 +88,7 @@ struct state_header {
 	char     core_version[32];
 };
 _Static_assert(sizeof(struct state_header) == 112, "the header on the card");
-_Static_assert(offsetof(struct state_header, dualshock) == 63, "and what older ones read in it");
+_Static_assert(offsetof(struct state_header, summed) == 58 && offsetof(struct state_header, dualshock) == 63, "and what older ones read in it");
 
 static char        g_sram_path[1024];  /* "" when the .srm is not ours; stays after the shutdown, for the exit state */
 static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
@@ -986,6 +989,10 @@ static void kept_swap(const char *path)
  * none it is kept like a refused one. By content and not by time: a device's
  * clock can be wrong. Only a resume asks; a slot the player picks just loads.
  *
+ * The card may refuse the .srm, take the state, and take the .srm later: at the
+ * exit, say (pdroid-ru5.10). So the state has the hash of its own save memory
+ * too, and a .srm that is exactly that is no newer one.
+ *
  * Not checked: a state from before this, and a .srm that is gone. A core that
  * writes its own files: CUT OFF IN PLAY, below. */
 #define SRM_TAG "SRM1"
@@ -1049,6 +1056,7 @@ static bool srm_newer(const char *path)
 	fclose(f);
 	if (!ok || memcmp(h.magic, STATE_MAGIC, sizeof h.magic) != 0 ||
 	    memcmp(h.srm_tag, SRM_TAG, 4) != 0 || !srm_hash(now)) return false;
+	if (memcmp(h.srm_own, (uint8_t[8]){ 0 }, 8) != 0 && !memcmp(now, h.srm_own, 8)) return false;
 	return !h.srm_there || memcmp(now, h.srm_hash, 8) != 0;
 }
 
@@ -1250,7 +1258,7 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 	struct retro_system_info si;
 	uint8_t *buf;
 	size_t   n;
-	uint64_t t0;
+	uint64_t t0, own;
 
 	if (!c->serialize_size || !c->serialize) return NULL;
 
@@ -1288,6 +1296,10 @@ static uint8_t *state_raw(diatom_core *c, size_t *payload, bool behind)
 	else
 #endif
 	srm_mark(&h);
+	if (g_sram_size) {   /* not after the shutdown: nothing is written then */
+		own = fnv(FNV_START, g_sram, g_sram_size);
+		memcpy(h.srm_own, &own, 8);
+	}
 	memcpy(buf, &h, sizeof h);
 
 	if (!c->serialize(buf + sizeof h, n)) {
