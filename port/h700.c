@@ -553,6 +553,21 @@ static void bright_nudge(int dir)
 	osd_show(1, g_bright, BRIGHT_LEVELS);
 }
 
+static const uint32_t *g_bezel;      /* diatom_port_bezel's image, or NULL */
+
+/* A pixel outside the picture: black, or the bezel's. */
+static inline uint32_t bar_px(int x, int y)
+{
+	uint32_t c;
+
+	if (!g_bezel) return g_opaque;
+	c = g_bezel[(size_t)y * (size_t)g_lw + (size_t)x];
+	return g_opaque | (c >> 16 & 0xff) << g_vinfo.red.offset | (c >> 8 & 0xff) << g_vinfo.green.offset
+	       | (c & 0xff) << g_vinfo.blue.offset;
+}
+
+static void clear_gain_bar(uint8_t *base, diatom_rect dst);
+
 /* The one indicator, matching what the device UI draws so volume reads the same
  * in a game as on the shelf: a scrim across the very top with a 6px bar in it.
  * No glyph, no number - you know which button you just pressed.
@@ -576,6 +591,8 @@ static void draw_gain_bar(uint8_t *base)
 	         : (W * g_osd_level) / g_osd_max;
 	int y, x;
 
+	/* The scrim halves what is there, which must not be the last frame's scrim. */
+	if (g_bezel) clear_gain_bar(base, g_map_dst);
 	for (y = 0; y < pad * 2 + bar; y++) {
 		uint32_t *row = (uint32_t *)(base + (size_t)y * g_lstride);
 		for (x = 0; x < W; x++) {
@@ -598,8 +615,7 @@ static void draw_gain_bar(uint8_t *base)
 
 /* Put back what the bar covered, for the part of the band the picture does not
  * reach. Inside dst the blit has already redrawn it this frame; outside dst
- * nothing ever will, which is the whole bug. Black, because that is what the
- * margin around a picture is. */
+ * nothing ever will, which is the whole bug. */
 static void clear_gain_bar(uint8_t *base, diatom_rect dst)
 {
 	const int pad = 3, bar = 6, band = pad * 2 + bar;
@@ -614,7 +630,7 @@ static void clear_gain_bar(uint8_t *base, diatom_rect dst)
 
 		for (x = 0; x < W; x++) {
 			if (covered && x >= x0 && x < x1) continue;   /* the blit's */
-			row[x] = g_opaque;
+			row[x] = bar_px(x, y);
 		}
 	}
 }
@@ -768,7 +784,7 @@ static void draw_overlay(uint8_t *base)
  * be a different size. */
 static diatom_rect g_ov_painted[FB_PAGES];
 
-/* Black wherever `r` lies outside the picture. Inside it, the next blit has
+/* The bars again wherever `r` lies outside the picture. Inside it, the next blit has
  * already redrawn it. Writes only - the page is never read. */
 static void clear_overlay(uint8_t *base, diatom_rect r, diatom_rect dst)
 {
@@ -780,7 +796,7 @@ static void clear_overlay(uint8_t *base, diatom_rect r, diatom_rect dst)
 
 		for (x = r.x; x < r.x + r.w; x++) {
 			if (covered && x >= dst.x && x < dst.x + dst.w) continue;
-			row[x] = g_opaque;
+			row[x] = bar_px(x, y);
 		}
 	}
 }
@@ -1761,6 +1777,13 @@ void diatom_port_audio_get(char *out, size_t cap)
 	if (out && cap) snprintf(out, cap, "%s", g_audio_dev);
 }
 
+void diatom_port_bezel(const uint32_t *xrgb)
+{
+	g_bezel = xrgb;
+	g_map_valid = false;   /* the next frame paints the bars, as after a mode change */
+	gkdgl_bezel(xrgb, g_lw, g_lh);
+}
+
 bool diatom_port_init(diatom_port_caps *out)
 {
 	bool recycled;
@@ -2225,16 +2248,18 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 	/* The cache is per-frame: the source buffer is rewritten every time. */
 	g_rc_row[0] = g_rc_row[1] = -1;
 
-	/* Under a notice, keep what is drawn: see g_ov_under. Black where the
+	/* Under a notice, keep what is drawn: see g_ov_under. The bars where the
 	 * picture does not reach, as the page is there. */
 	under = g_ov_live && g_ov_under && g_ov && ov_x0() >= 0 && ov_y0() >= 0 &&
 	        g_lw <= UNDER_ROW_MAX;
 	if (under) {
-		size_t i, n = (size_t)g_ov_w * (size_t)g_ov_h;
+		uint32_t *u = g_ov_under;
+		int i, j;
 
 		uy0 = ov_y0();
 		ux0 = ov_x0();
-		for (i = 0; i < n; i++) g_ov_under[i] = opaque;
+		for (i = 0; i < g_ov_h; i++)
+			for (j = 0; j < g_ov_w; j++) *u++ = bar_px(ux0 + j, uy0 + i);
 	}
 
 	for (y = y0; y < y1; y++) {
@@ -2268,12 +2293,31 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 #undef PACK
 }
 
-/* Wipe every page to opaque black. Needed when the rect shrinks, or the
+/* One page to black, or to the bezel, which is black where the picture goes. */
+static void clear_page(int page)
+{
+	int x, y;
+
+	for (y = 0; y < g_lh; y++) {
+		uint32_t *row = (uint32_t *)(page_base(page) + (size_t)y * g_lstride);
+
+		for (x = 0; x < g_lw; x++) row[x] = bar_px(x, y);
+	}
+}
+
+/* Wipe every page to opaque black, or to the bezel. Needed when the rect shrinks, or the
  * previous mode's picture stays framing the new one. */
 static void clear_pages(void)
 {
 	uint32_t *p = (uint32_t *)g_fb;
 	size_t n = g_fb_size / sizeof *p, i;
+	if (g_bezel) {
+		for (i = 0; i < (size_t)g_pages; i++) {
+			clear_page((int)i);
+			rot_commit((int)i);
+		}
+		return;
+	}
 	for (i = 0; i < n; i++) p[i] = g_opaque;
 	if (g_rot) {
 		p = (uint32_t *)g_shadow;
@@ -2505,10 +2549,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	if (g_present_debug) t0 = diatom_port_now_us();
 
 	if (g_page_stale[page]) {
-		uint32_t *q = (uint32_t *)page_base(page);
-		size_t n = (size_t)g_lh * g_lstride / sizeof *q, i;
-
-		for (i = 0; i < n; i++) q[i] = g_opaque;
+		clear_page(page);
 		g_osd_painted[page] = false;
 		memset(&g_ov_painted[page], 0, sizeof g_ov_painted[page]);
 		g_page_stale[page] = false;
@@ -2865,14 +2906,22 @@ static int rescale(int index, int from, int to)
 	return (index * (to - 1) + (from - 1) / 2) / (from - 1);
 }
 
-/* A level-key press, for dropping the ones queued while the launcher drove. */
-static int not_level_press(void *u, SDL_Event *e)
+/* Everything the pad said while the launcher had the screen is thrown away,
+ * and the joystick opened again. Nothing read its queue meanwhile, and the
+ * launcher grabs the pad under a port's or a video's menu, so SDL could hand
+ * on a MENU press whose release it would never see: a hold, and the switcher
+ * over the game just picked (plorpos-npx5). Reopening forgets what SDL
+ * thinks is down; a level key pressed on the shelf goes with the rest. */
+static void pad_forget(void)
 {
-	int b = e->jbutton.button;
-
-	(void)u;
-	if (e->type != SDL_JOYBUTTONDOWN) return 1;
-	return !(b == JOY_VOL_UP || b == JOY_VOL_DN);
+	if (g_joy) {
+		SDL_JoystickClose(g_joy);
+		g_joy = SDL_JoystickOpen(0);
+	}
+	SDL_PumpEvents();
+	SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYBUTTONUP);
+	g_buttons = g_stick_bits = 0;
+	memset(g_raw_stick, 0, sizeof g_raw_stick);
 }
 
 void diatom_port_level_invalidate(void)
@@ -2883,6 +2932,7 @@ void diatom_port_level_invalidate(void)
 	 * while the launcher was driving is invisible here, so the remembered
 	 * state is a memory of a world this process was not watching. */
 	g_jack_was = -1;
+	pad_forget();
 	g_menu_sent = g_menu_pulse = g_switcher = false;
 	/* A Menu still held across the handover - the hold that opened the
 	 * switcher, say - is spent: its release is not a tap (plorpos-gl5.3). */
@@ -2894,13 +2944,6 @@ void diatom_port_level_invalidate(void)
 	 * first Menu after every Continue did nothing (plorpos-7ny.32). */
 	set_bit(DIATOM_BTN_MENU, false);
 
-	/* And the level keys pressed meanwhile - on the shelf, in the launcher's
-	 * menu. Nothing pumped SDL's queue then, so they are all still in it, and
-	 * the first poll acted on each: a Vol+ on the shelf came back as a volume
-	 * step and a bar at the next game's start (seen 2026-09-29). Only those
-	 * presses go; the pad's releases stay, or a button would be left held. */
-	SDL_PumpEvents();
-	SDL_FilterEvents(not_level_press, NULL);
 	/* And no hold repeats on from before: one held into the menu would
 	 * step on after Continue; a new press starts a new hold. */
 	g_level_next_us[0] = g_level_next_us[1] = 0;

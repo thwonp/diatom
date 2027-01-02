@@ -2,11 +2,18 @@
 /* Preloaded by test/recycle.py: a slow card and a slow way out, so that the moments between a game's EXIT, its
  * state on the card and the socket's end are long enough to look at. */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+/* A file some library opens at every start and never closes, as the Brick's jack input was. */
+__attribute__((constructor)) static void left_open(void)
+{
+	(void)!open("/dev/full", O_WRONLY);
+}
 
 int malloc_trim(size_t pad)
 {

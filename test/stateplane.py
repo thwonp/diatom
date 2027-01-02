@@ -280,13 +280,13 @@ got = drain(3.0)
 check_that("resume path accepted, game reaches RUNNING",
            "RUNNING" in got and not any(l.startswith("ERROR") for l in got), got)
 # State format 2 = LZ4 body; format 1 (raw, every state written before
-# plorpos-0spp.22) must still load, and a cut-short state must be refused.
+# plorpos-0spp.22, so with no sum at 58-62) must still load, and a cut-short state must be refused.
 import struct
 raw = pathlib.Path(st).read_bytes()
 ver, payload = struct.unpack_from("<II", raw, 8)
 check("exit state is format 2 (LZ4)", ver, 2)
 old, cut = f"{tmp}/old.state", f"{tmp}/cut.state"
-pathlib.Path(old).write_bytes(raw[:8] + struct.pack("<II", 1, payload) + raw[16:112] + bytes(payload))
+pathlib.Path(old).write_bytes(raw[:8] + struct.pack("<II", 1, payload) + raw[16:58] + bytes(5) + raw[63:112] + bytes(payload))
 pathlib.Path(cut).write_bytes(raw[:112 + (len(raw) - 112) // 2])
 send(f"LOAD\tpath={old}")
 got = drain()
@@ -527,6 +527,32 @@ send("DISC"); check("and the tray closes by itself after a second of play", drai
 send("SETDISC\tindex=2"); check("an image the game does not have is refused, and answered",
       drain(), ["ERROR\tcode=bad_disc\tmsg=2",
                 "DISC\tindex=1\tcount=2\ttray=closed\tlabel=Stub Disc 2"])
+
+# A swap forgets the rewind history but keeps the speed the launcher sent
+# after RUN: it sends it once, so the default (Off on every handheld) would
+# hold until the next launch (TortOS plorpos-lxzb.38).
+send("SETREWINDSPEED\tevery=5"); check("a rewind speed is taken", drain(), ["REWINDSPEED\tevery=5"])
+send("SETDISC\tindex=0"); drain()
+send("REWINDSPEED"); check("and it outlives a disc swap", drain(), ["REWINDSPEED\tevery=5"])
+
+# Reset, as the menu sends it (paused): rewind must not step back into the
+# game from before it. The stub's state is its frame number, which Reset
+# zeroes; 3 s of play is well past 100 frames.
+def saved_frame(path):
+    send(f"SAVE\tpath={path}"); drain(1.0)
+    raw = pathlib.Path(path).read_bytes()   # LZ4 of a few bytes: one token, then literals
+    return int.from_bytes(raw[113:], "little")
+
+send("SETREWINDSPEED\tevery=1"); drain()
+time.sleep(3.0)
+before_reset = saved_frame(f"{tmp}/before.state")
+send("PAUSE"); drain()
+# In one write, so no frame runs between the Reset and the rewind.
+send("RESET\nRESUME\nSETREWIND\ton=1"); drain()
+after_reset = saved_frame(f"{tmp}/after.state")
+send("SETREWIND\ton=0"); drain()
+check_that("rewind does not step back past a Reset",
+           before_reset > 100 and after_reset < 100, [before_reset, after_reset])
 
 got = stop()
 check_that("the game still ends normally after all that",

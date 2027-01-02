@@ -31,9 +31,11 @@ void diatom_port_mic_run(bool on) { (void)on; }
 size_t diatom_port_mic_read(int16_t *m, size_t n) { (void)m; (void)n; return 0; }
 void diatom_proto_send(const char *fmt, ...) { (void)fmt; }
 void diatom_cheevos_note_map(const void *m) { (void)m; }
+void diatom_pokes_note_map(const void *m) { (void)m; }
 void diatom_cheevos_note_support(bool s) { (void)s; }
 void diatom_on_video(const void *d, unsigned w, unsigned h, size_t p) { (void)d; (void)w; (void)h; (void)p; }
 void diatom_on_audio_batch_store(const int16_t *d, size_t n) { (void)d; (void)n; }
+void diatom_on_progress(int p) { (void)p; }
 
 /* ---- a core that only keeps the callback ---------------------------------- */
 static retro_input_state_t g_in;

@@ -739,6 +739,10 @@ int main(void)
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0, "alias is one way: arqGBA state in armGBA refused");
 	fresh(); g_name = "PPSSPP"; g_ver = "1.20"; put_state("PPSSPP", "1.19", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && RULED_OUT_SAID, "opted-out core (PPSSPP): refused as today");
+	fresh(); g_name = "PPSSPP"; g_ver = "v2.0.2"; put_state("PPSSPP", "v2.0.1", SZ, 0x22);
+	CHECK(diatom_state_load(&g_core, g_state) && g_unserializes == 1 && !g_proto[0], "PPSSPP 2.0.1 in 2.0.2: loaded as its own");
+	fresh(); g_name = "PPSSPP"; g_ver = "v2.0.2"; put_state("PPSSPP", "v2.0", SZ, 0x22);
+	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && RULED_OUT_SAID, "and 2.0 still refused");
 	fresh(); put_state("PokeDaisy", "0.4-one-screen", SZ, 0x22);
 	CHECK(!diatom_state_load(&g_core, g_state) && g_unserializes == 0 && RULED_OUT_SAID && !exists(g_marker_path),
 	      "PokeDaisy DS 2.0.1 state (0.4-one-screen): denied, refused as today");

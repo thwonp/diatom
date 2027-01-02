@@ -43,11 +43,16 @@ def until(c, word, limit=20):
     buf, end = b"", time.time() + limit
     c.settimeout(limit)
     while time.time() < end:
-        d = c.recv(1) if word == b"EXIT" else c.recv(4096)   # by the byte: what follows stays unread
+        d = c.recv(1) if word in (b"EXIT", b"ERROR") else c.recv(4096)   # by the byte: what follows stays unread
         if not d: return False
         buf += d
         if word in buf and buf.endswith(b"\n"): return True
     return False
+
+
+def left_open():
+    d = f"/proc/{p.pid}/fd"
+    return sum(os.readlink(f"{d}/{n}") == "/dev/full" for n in os.listdir(d))
 
 
 def closed(c):
@@ -78,6 +83,16 @@ try:
         ck(os.path.exists(state) and closed(c), "  once it is free the state is on the card and the old connection closed")
         c = connect()
         ck(until(c, b"READY") and p.poll() is None and not held(), "  and the same process is ready again")
+    rom = os.path.join(tmp.name, "refuse.bin")
+    open(rom, "w").write("0")
+    c.sendall(f"RUN\tcore={STUB}\trom={rom}\n".encode())
+    ck(until(c, b"ERROR") and held(), "a game the core refuses: the lock is held at the ERROR")
+    end = time.time() + 20
+    while held() and time.time() < end: time.sleep(0.002)
+    ck(closed(c), "  once it is free the old connection is closed")
+    c = connect()
+    ck(until(c, b"READY") and p.poll() is None and not held(), "  and the same process is ready again")
+    ck(left_open() == 1, f"  after three restarts, a file left open is open once ({left_open()})")
     state = os.path.join(tmp.name, "slow-term.state")
     ck(play(c, state), "a game ends")
     time.sleep(0.7)                       # the socket is gone, the write is not over

@@ -27,6 +27,7 @@
 #endif
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +68,11 @@ struct state_header {
 	char     magic[8];
 	uint32_t version;
 	uint32_t payload;
-	char     core_name[47];
+	char     core_name[42];
+	/* 1: sum is state_sum() of the file (TortOS plorpos-287p). The end of the
+	 * name too, so a Diatom from before it reads the state and passes it by. */
+	uint8_t  summed;
+	uint8_t  sum[4];
 	/* 1: made with a DualShock in the port (ADR-0050). The name's last byte,
 	 * zero in every older state: the plain pad. */
 	uint8_t  dualshock;
@@ -80,6 +85,7 @@ struct state_header {
 	char     core_version[32];
 };
 _Static_assert(sizeof(struct state_header) == 112, "the header on the card");
+_Static_assert(offsetof(struct state_header, dualshock) == 63, "and what older ones read in it");
 
 static char        g_sram_path[1024];  /* "" when the .srm is not ours; stays after the shutdown, for the exit state */
 static uint8_t    *g_sram;        /* the core's buffer; the core owns it */
@@ -92,13 +98,18 @@ static bool        g_srm_keep;    /* the .srm as it is goes to <name>.srm.kept b
  * save as <name>.rtc, read at load and written when it changes - synchronously, it is a few bytes and
  * changes only when the game sets its clock. Without it a Game Boy clock restarted from zero at every
  * launch, which Pokemon Gold, Silver and Crystal take for a reset clock (plorpos-f1p.77).
- * mGBA's and arqGB's is 48 bytes; a file in the other layout is converted as it is read (rtcfile.h). */
+ * mGBA's and arqGB's is 48 bytes; a file in the other layout is converted as it is read (rtcfile.h).
+ * arqGBA's is 80 in memory, 48 on the card, and the shadow is then what the card has. Its HuC3 clock (280,
+ * Robopon) is not kept: the core puts it back with every state, so writing it would set the card's back too. */
 static uint8_t    *g_rtc;
 static size_t      g_rtc_size;
 static char        g_rtc_path[1024];
 static uint8_t     g_rtc_shadow[64];
 static bool        g_rtc_dirty;     /* no file yet: the first flush creates it */
-static uint64_t    g_rtc_retry;     /* after a failed write: when the tick may try again */
+static bool        g_rtc_read;      /* the core has yet to take its clock from the file (arqGBA) */
+static int64_t     g_rtc_seen;      /* arqGBA's saved time at the last tick */
+static int64_t     g_rtc_back;      /* how far that went back since the shadow: rtc_moved() */
+static uint64_t    g_rtc_retry;     /* a write failed: none from the frame loop before this */
 static struct rtc_standin g_standin;
 static uint64_t    g_last_write;
 
@@ -195,6 +206,44 @@ static int g_saving = -1;
 void diatom_saving_hold(void) { if (g_saving < 0) g_saving = saving_on(); }
 void diatom_saving_release(void) { saving_off(&g_saving); }
 
+/* What did not reach the card, for the launcher to tell the player: "state" or "save", "full" or "error", its path
+ * (ADR-0016, TortOS plorpos-0spp.67). A file and not a line on the socket: an exit's state fails after the EXIT, and
+ * after a game on the GPU the socket is closed by then. The launcher takes it away once it is said. */
+#ifndef NOTSAVED_FILE
+#define NOTSAVED_FILE "/tmp/diatom.notsaved"
+#endif
+static atomic_bool g_card_full;    /* the last write that failed: for want of room */
+static atomic_bool g_save_told[2]; /* the .srm, the .rtc: each said once, until it is written again */
+
+static void notsaved(const char *what, const char *path)
+{
+	FILE *f = fopen(NOTSAVED_FILE, "ae");   /* a line more: an exit can lose the save and the state */
+
+	if (!f) return;
+	fprintf(f, "%s %s %s\n", what, g_card_full ? "full" : "error", path);
+	fclose(f);
+}
+
+static void save_told(bool ok, bool rtc)
+{
+	if (ok) g_save_told[rtc] = false;
+	else if (!atomic_exchange(&g_save_told[rtc], true)) notsaved("save", rtc ? g_rtc_path : g_sram_path);
+}
+
+/* All of it: a card that fills up half way takes the first part without an error. */
+static bool write_all(int fd, const uint8_t *b, size_t n)
+{
+	ssize_t w;
+
+	for (; n; b += w, n -= (size_t)w)
+		if ((w = write(fd, b, n)) <= 0) {
+			if (w < 0 && errno == EINTR) { w = 0; continue; }
+			if (!w) errno = ENOSPC;
+			return false;
+		}
+	return true;
+}
+
 #if defined(PLATFORM_ANDROID)
 /* A crash, on its way out: the files other threads are writing first, and no
  * new ones. Only async-signal-safe calls. */
@@ -230,10 +279,12 @@ static bool write_file(const char *path, const void *data, size_t n)
 	snprintf(tmp, sizeof tmp, "%s.tmp", path);
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0) {
+		g_card_full = errno == ENOSPC;
 		logf_(DIATOM_LOG_ERROR, "save: open %s: %s", tmp, strerror(errno));
 		return false;
 	}
-	if (write(fd, data, n) != (ssize_t)n) {
+	if (!write_all(fd, data, n)) {
+		g_card_full = errno == ENOSPC;
 		logf_(DIATOM_LOG_ERROR, "save: write %s: %s", tmp, strerror(errno));
 		close(fd);
 		unlink(tmp);
@@ -246,12 +297,14 @@ static bool write_file(const char *path, const void *data, size_t n)
 	e = e != 0 && errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP ? errno : 0;
 	if (close(fd) != 0 && errno != EINTR && !e) e = errno;
 	if (e) {
+		g_card_full = e == ENOSPC;
 		logf_(DIATOM_LOG_ERROR, "save: sync %s: %s", tmp, strerror(e));
 		unlink(tmp);
 		return false;
 	}
 	t2 = now_us();
 	if (replace_file_sync(tmp, path) != 0) {
+		g_card_full = errno == ENOSPC;
 		logf_(DIATOM_LOG_ERROR, "save: rename %s: %s", path, strerror(errno));
 		unlink(tmp);
 		return false;
@@ -307,10 +360,13 @@ static void srm_keep(void)
 static bool srm_write(const void *data)
 {
 	SAVING;   /* the kept copy and the save are one */
+	bool ok;
+
 	if (g_srm_keep) srm_keep();
-	if (!write_atomic(g_sram_path, data, g_sram_size)) return false;
-	g_srm_keep = false;
-	return true;
+	ok = write_atomic(g_sram_path, data, g_sram_size);
+	save_told(ok, false);
+	if (ok) g_srm_keep = false;
+	return ok;
 }
 
 /* Something the card does not have. Every way to write asks this, so a write
@@ -361,7 +417,10 @@ static void stem(const char *path, char *out, size_t n)
  * never written over; if it cannot be, nothing is written this session. */
 static void rtc_load(void)
 {
-	uint8_t in[65];
+	const int64_t now = (int64_t)time(NULL);
+	const bool    arq = g_rtc_size == RTC_ARQ;
+	bool    ahead = false;
+	uint8_t in[RTC_ARQ + 1];
 	char    kept[1040];
 	size_t  n;
 	FILE   *f = fopen(g_rtc_path, "rb");
@@ -369,18 +428,21 @@ static void rtc_load(void)
 	if (f) {
 		n = fread(in, 1, sizeof in, f);
 		fclose(f);
-		if (n && rtc_convert(in, n, g_rtc, g_rtc_size, (int64_t)time(NULL))) {
+		if (n && (arq ? rtc_to_arq(in, n, g_rtc, now, &ahead)
+		              : rtc_convert(in, n, g_rtc, g_rtc_size, now))) {
 			g_rtc_dirty = false;
 			if (n != g_rtc_size)
 				logf_(DIATOM_LOG_INFO, "save: converted %s, %zu bytes, to %zu",
 				      g_rtc_path, n, g_rtc_size);
 			/* mGBA's layout holds no time to come: from a base ahead of this console's
 			 * clock it starts at zero, and writing that would lose the clock. */
-			if (g_rtc_size > 8 && rtc_ahead(in, n, (int64_t)time(NULL))) {
+			if (ahead || (g_rtc_size > 8 && rtc_ahead(in, n, now))) {
 				logf_(DIATOM_LOG_WARN, "save: %s is ahead of this console's clock; not written",
 				      g_rtc_path);
 				g_rtc_size = 0;
+				return;
 			}
+			g_rtc_read = arq;
 		} else if (n) {
 			snprintf(kept, sizeof kept, "%s.kept", g_rtc_path);
 			logf_(DIATOM_LOG_WARN, "save: %s is not a clock for this core; kept as %s", g_rtc_path, kept);
@@ -390,7 +452,11 @@ static void rtc_load(void)
 			}
 		}
 	}
-	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+	if (arq) {
+		if (g_rtc_read && rtc_from_arq(g_rtc, g_rtc_shadow)) g_rtc_seen = now;
+	} else {
+		memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
+	}
 }
 
 /* AN MBC2 SAVE IN THE OTHER CORES' LAYOUT (TortOS plorpos-8ans). The cartridge's own memory is 512
@@ -452,8 +518,10 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	g_rtc_size = c->get_memory_size(RETRO_MEMORY_RTC);
 	g_rtc      = g_rtc_size ? c->get_memory_data(RETRO_MEMORY_RTC) : NULL;
 	memset(&g_standin, 0, sizeof g_standin);
+	if (!g_rtc || (g_rtc_size > sizeof g_rtc_shadow && g_rtc_size != RTC_ARQ)) g_rtc_size = 0;
+	g_rtc_read = false;
+	g_rtc_seen = g_rtc_back = 0;
 	g_rtc_retry = 0;
-	if (!g_rtc || g_rtc_size > sizeof g_rtc_shadow) g_rtc_size = 0;
 	if (g_rtc_size) {
 		snprintf(g_rtc_path, sizeof g_rtc_path, "%s/%s.rtc", save_dir ? save_dir : ".", name);
 		g_rtc_dirty = true;
@@ -472,20 +540,25 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	         save_dir ? save_dir : ".", name);
 
 	g_srm_keep = false;
+	g_save_told[0] = g_save_told[1] = false;
 	f = fopen(g_sram_path, "rb");
 	if (f) {
 		size_t got = 0;
 		long   n;
+		bool   mbc2;
 
 		fseek(f, 0, SEEK_END);
 		n = ftell(f);
 		rewind(f);
-		g_srm_keep = mbc2_load(c, f, n);
-		if (!g_srm_keep) {
+		mbc2 = mbc2_load(c, f, n);
+		if (!mbc2) {
 			rewind(f);
 			got = fread(g_sram, 1, g_sram_size, f);
 		}
-		if (g_srm_keep)
+		/* Of a longer file this core would write only the start, and another core may
+		 * use the rest (a header that gives 2 KB, a game that uses 8). */
+		g_srm_keep = mbc2 || (n > 0 && (size_t)n > g_sram_size);
+		if (mbc2)
 			logf_(DIATOM_LOG_INFO, "save: MBC2, converted %s, %ld bytes, to %zu",
 			      g_sram_path, n, g_sram_size);
 		else if ((size_t)n != g_sram_size)
@@ -542,8 +615,22 @@ void diatom_save_rtc_release(void)
 	if (g_rtc_size) rtc_release(&g_standin, g_rtc, g_rtc_size);
 }
 
-/* A file whose base is ahead of the console's clock is still a good one: it is moved to
- * <name>.rtc.ahead.<base> before a clock the game has set is written. False if it could not be. */
+/* arqGBA reads its clock file at its first frame, and a state loaded before that puts the state's
+ * clock in its place, stopped since the state was made: every resumed game's clock would lose the
+ * time the console was off. After a frame it keeps the clock it has. So: does it need that frame,
+ * with this state, or the kept one that state_load() takes in its place, about to be loaded? */
+bool diatom_save_rtc_wants_frame(const char *state)
+{
+	char kept[1100];
+
+	if (!g_rtc_size || !g_rtc_read) return false;
+	return access(state, F_OK) == 0 ||
+	       (snprintf(kept, sizeof kept, "%s.kept", state) < (int)sizeof kept && access(kept, F_OK) == 0);
+}
+
+/* A file whose base is ahead of the console's clock is still a good one: it is copied to
+ * <name>.rtc.ahead.<base> before a clock the game has set is written. Copied, so that it is still the .rtc
+ * if that write fails (TortOS plorpos-o9lo). False if it could not be. */
 static bool rtc_keep_ahead(void)
 {
 	uint8_t in[9];
@@ -556,33 +643,68 @@ static bool rtc_keep_ahead(void)
 	fclose(f);
 	if (!rtc_ahead(in, n, (int64_t)time(NULL))) return true;
 	snprintf(kept, sizeof kept, "%s.ahead.%llu", g_rtc_path, (unsigned long long)rtc_le(in, (int)n));
+	if (access(kept, F_OK) == 0) return true;    /* by a try before this one */
 	logf_(DIATOM_LOG_WARN, "save: keeping the clock that was ahead as %s", kept);
-	return replace_file_sync(g_rtc_path, kept) == 0;
+	return write_atomic(kept, in, n);
 }
 
 /* The clock's base time, when it differs from what is on the card (or there is no file yet).
  * False when it had to be written and was not. */
 static bool rtc_flush(void)
 {
+	uint8_t card[RTC_CARD];
+
 	if (!g_rtc_size) return true;
+	if (g_rtc_size == RTC_ARQ) {
+		if (!rtc_from_arq(g_rtc, card) || (!g_rtc_dirty && !rtc_moved(card, g_rtc_shadow, g_rtc_back))) return true;
+		if (!write_atomic(g_rtc_path, card, sizeof card)) {
+			save_told(false, true);
+			g_rtc_retry = now_us() + WRITE_INTERVAL_US;
+			return false;
+		}
+		save_told(true, true);
+		memcpy(g_rtc_shadow, card, sizeof card);
+		g_rtc_back = 0;
+		g_rtc_dirty = false;
+		g_rtc_retry = 0;
+		return true;
+	}
 	if (g_standin.held && rtc_le(g_rtc, (int)g_rtc_size) == g_standin.base) return true; /* never the stand-in */
 	if (!g_rtc_dirty && !memcmp(g_rtc, g_rtc_shadow, g_rtc_size)) return true;
-	SAVING;   /* from here: keeping the old clock leaves no .rtc until the new one is written */
 	if (!rtc_keep_ahead() || !write_atomic(g_rtc_path, g_rtc, g_rtc_size)) {
+		save_told(false, true);
 		g_rtc_retry = now_us() + WRITE_INTERVAL_US;
 		return false;
 	}
+	save_told(true, true);
 	memcpy(g_rtc_shadow, g_rtc, g_rtc_size);
 	g_rtc_dirty = false;
 	g_rtc_retry = 0;
 	return true;
 }
 
+/* The console's clock put right while a game runs, by the network or by hand. From the core's own
+ * saved time, not time(NULL): it is what the core went by in the frame just run. */
+static void rtc_note_back(void)
+{
+	uint8_t card[RTC_CARD];
+	int64_t t;
+
+	if (g_rtc_size != RTC_ARQ || !rtc_from_arq(g_rtc, card)) return;
+	t = (int64_t)rtc_le(card + 40, 8);
+	if (g_rtc_seen && t < g_rtc_seen) {
+		g_rtc_back += g_rtc_seen - t;
+		logf_(DIATOM_LOG_INFO, "save: this console's clock went back %lld s; the game's clock file stays",
+		      (long long)(g_rtc_seen - t));
+	}
+	g_rtc_seen = t;
+}
+
 bool diatom_save_tick(void)
 {
-	/* On the frame thread, so after a failure not again every frame. */
-	if (g_rtc_size && !g_rtc_dirty && memcmp(g_rtc, g_rtc_shadow, g_rtc_size) &&
-	    (!g_rtc_retry || now_us() >= g_rtc_retry)) rtc_flush();
+	rtc_note_back();
+	if (g_rtc_size && !g_rtc_dirty && now_us() >= g_rtc_retry &&
+	    (g_rtc_size == RTC_ARQ || memcmp(g_rtc, g_rtc_shadow, g_rtc_size))) rtc_flush();
 	if (!g_sram_size || !g_running) return false;
 	/* memcmp of at most 128 KB, tens of microseconds. Cheap enough to do every
 	 * frame, and most frames find nothing: only games that actually save touch
@@ -677,6 +799,7 @@ void diatom_save_shutdown(void)
 		pthread_join(g_writer, NULL);
 		g_running = false;
 	}
+	g_save_told[0] = g_save_told[1] = false;   /* said again if it is lost for good */
 	diatom_save_flush();
 	free(g_shadow); free(g_staging);
 	g_shadow = g_staging = NULL;
@@ -830,6 +953,19 @@ static uint64_t fnv(uint64_t h, const uint8_t *b, size_t n)
 
 	for (i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
 	return h;
+}
+
+/* A state as it lies on the card, its header (but for the sum) and the `n` bytes after it. A core may take a damaged
+ * state and go on in a broken game, or refuse it, and then it was kept like a whole one (TortOS plorpos-287p). */
+static void state_sum(struct state_header h, const uint8_t *b, size_t n, uint8_t out[4])
+{
+	uint64_t x;
+	uint32_t v;
+
+	memset(h.sum, 0, sizeof h.sum);
+	x = fnv(fnv(FNV_START, (const uint8_t *)&h, sizeof h), b, n);
+	v = (uint32_t)(x ^ x >> 32);
+	memcpy(out, &v, 4);
 }
 
 /* Of the file on the card. False when there is none. */
@@ -1158,6 +1294,20 @@ static struct { bool on; uint64_t v; } g_lz_print;   /* the save folder as that 
 static pthread_t g_lz_thr;
 static bool      g_lz_live;
 
+/* Summed here and not in state_build(): an exit's is on its thread, where nobody waits for it. */
+static bool state_write(const char *path, uint8_t *buf, size_t total)
+{
+	struct state_header h;
+
+	memcpy(&h, buf, sizeof h);
+	h.summed = 1;
+	state_sum(h, buf + sizeof h, total - sizeof h, h.sum);
+	memcpy(buf, &h, sizeof h);
+	if (write_file(path, buf, total)) return true;
+	notsaved("state", path);
+	return false;
+}
+
 static void *lazy_write(void *arg)
 {
 	(void)arg;
@@ -1172,7 +1322,7 @@ static void *lazy_write(void *arg)
 		g_lz.aside = kept_aside(g_lz.path);
 	}
 #endif
-	if (write_file(g_lz.path, g_lz.buf, g_lz.total)) {
+	if (state_write(g_lz.path, g_lz.buf, g_lz.total)) {
 		marker_clear(g_lz.path);
 		if (g_lz.play[0]) unlink(g_lz.play);
 		logf_(DIATOM_LOG_INFO, "state: wrote %zu bytes (%zu on disk) to %s",
@@ -1318,7 +1468,7 @@ bool diatom_state_save(diatom_core *c, const char *path)
 	saving_note(saving, 1);   /* from here on, as in the lazy one: never cut off with the slot empty */
 #endif
 	aside = kept_aside(path);
-	ok = write_file(path, buf, total);
+	ok = state_write(path, buf, total);
 	free(buf);
 	state_mem_back();
 	if (!ok && aside) kept_undo(path);
@@ -1335,12 +1485,11 @@ bool diatom_state_save(diatom_core *c, const char *path)
 }
 
 /* ============================================================================
- * DELETE THIS THE DAY LIBRETRO SYNCS ITS mGBA FORK.
+ * DELETE THE MBC2 PAIR THE DAY LIBRETRO SYNCS ITS mGBA FORK.
  * ============================================================================
  *
- * Two builds that write interchangeable states. This is the ONLY thing in
- * Diatom that knows a particular core by name and version, and it is here
- * against its own scope on purpose and temporarily.
+ * Two builds that write interchangeable states. Particular cores by version,
+ * here against Diatom's own scope on purpose; the MBC2 pair temporarily.
  *
  * WHY IT EXISTS. libretro's mGBA segfaults on every MBC2 Game Boy cartridge -
  * a regression in mgba a1b2b23, reported as mgba-emu/mgba#3859 and fixed
@@ -1362,14 +1511,16 @@ bool diatom_state_save(diatom_core *c, const char *path)
  * Battery saves are unaffected either way; .srm is raw cartridge RAM with no
  * version in it.
  *
- * WHEN TO REMOVE IT: as soon as github.com/libretro/mgba carries 543a1975 and
- * TortOS goes back to the fetched core. Then this table is not merely dead, it
- * is WRONG - it would let a genuinely foreign state through. Delete the table,
- * delete version_twins, and restore the plain strcmp above. See TortOS's
- * MGBA-MBC2.md and mk/build-mgba-bridge.sh, which are deleted at the same
- * time. */
+ * WHEN TO REMOVE IT (the MBC2 pair, not the table): as soon as
+ * github.com/libretro/mgba carries 543a1975 and TortOS goes back to the fetched
+ * core. Then the pair is not merely dead, it is WRONG - it would let a
+ * genuinely foreign state through. See TortOS's MGBA-MBC2.md and
+ * mk/build-mgba-bridge.sh, which are deleted at the same time. */
 static const struct { const char *a, *b; } STATE_TWINS[] = {
 	{ "0.11.0", "0.11-219-e31759b" },   /* the MBC2 bridge, and what it patches */
+	/* PPSSPP, whose states are never tried unproven (CORE_NEVER): 2.0.1's were loaded and played in 2.0.2 (TortOS
+	 * plorpos-0spp.77). The next version needs its own test before it joins. */
+	{ "v2.0.1", "v2.0.2" },
 };
 
 static bool version_twins(const char *have, const char *want)
@@ -1644,6 +1795,26 @@ static bool state_unserialize(diatom_core *c, const void *buf, size_t n)
 	return ok;
 }
 
+/* A load in a running game: a core that took part of a state before it refused it would leave the player in a
+ * broken machine, so the game goes back to where it was (TortOS plorpos-o9lo). Not for the one at the start: it would
+ * cost every launch a snapshot, of a machine that has not run a frame yet. No snapshot to be had: as at the start. */
+static bool g_live;
+
+static bool state_live_try(diatom_core *c, const void *buf, size_t n)
+{
+	size_t   sn = c->serialize_size && c->serialize ? c->serialize_size() : 0;
+	uint8_t *snap = sn && sn <= STATE_SNAP_MAX ? malloc(sn) : NULL;
+	bool     ok;
+
+	if (snap && !c->serialize(snap, sn)) { free(snap); snap = NULL; }
+	ok = state_unserialize(c, buf, n);
+	if (!ok && snap)
+		logf_(DIATOM_LOG_WARN, state_unserialize(c, snap, sn) ? "state: refused, the game is as it was"
+		                                                      : "state: refused, and so was the way back");
+	free(snap);
+	return ok;
+}
+
 /* Snapshot, load, roll back. The marker is already down. */
 static bool state_compat_try(diatom_core *c, const uint8_t *buf, uint32_t n,
                              const char **why)
@@ -1705,6 +1876,16 @@ static int state_damaged(diatom_core *c, const char *path, bool *tell)
 	(void)c; (void)path; (void)tell;
 #endif
 	return LOAD_NO;
+}
+
+/* True too for one from before the sum. */
+static bool state_whole(const struct state_header *h, const uint8_t *b, size_t n)
+{
+	uint8_t sum[4];
+
+	if (h->summed != 1) return true;
+	state_sum(*h, b, n, sum);
+	return !memcmp(sum, h->sum, 4);
 }
 
 /* *tell: the player should hear that an older version's state did not load. */
@@ -1786,7 +1967,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 	if (h.version == STATE_VERSION) {
 		if (zn > 0 && zn <= LZ4_MAX_INPUT_SIZE &&
 		    fseek(f, (long)sizeof h, SEEK_SET) == 0 && (z = malloc((size_t)zn)) &&
-		    fread(z, 1, (size_t)zn, f) == (size_t)zn &&
+		    fread(z, 1, (size_t)zn, f) == (size_t)zn && state_whole(&h, z, (size_t)zn) &&
 		    h.payload <= (uint32_t)INT32_MAX &&
 		    LZ4_decompress_safe((const char *)z, (char *)buf, (int)zn,
 		                        (int)h.payload) == (int)h.payload)
@@ -1796,7 +1977,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		free(z);
 	} else
 		ok = fseek(f, (long)sizeof h, SEEK_SET) == 0 &&
-		     fread(buf, 1, h.payload, f) == h.payload;
+		     fread(buf, 1, h.payload, f) == h.payload && state_whole(&h, buf, h.payload);
 	fclose(f);
 	if (!ok) {
 		logf_(DIATOM_LOG_WARN, "state: %s is truncated or damaged", path);
@@ -1859,7 +2040,7 @@ static int state_load_file(diatom_core *c, const char *path, bool *tell)
 		if (ok) { pad_fit(c, &h); diatom_cheevos_runtime_reset(); }
 		return ok ? LOAD_OK : LOAD_REFUSED;
 	}
-	ok = state_unserialize(c, buf, h.payload);
+	ok = g_live ? state_live_try(c, buf, h.payload) : state_unserialize(c, buf, h.payload);
 	marker_clear(path);
 	free(buf);
 	logf_(DIATOM_LOG_INFO, "state: %s %s",
@@ -1930,6 +2111,16 @@ static bool state_load(diatom_core *c, const char *path, const char *older)
 bool diatom_state_load(diatom_core *c, const char *path)
 {
 	return state_load(c, path, NULL);
+}
+
+bool diatom_state_load_live(diatom_core *c, const char *path)
+{
+	bool ok;
+
+	g_live = true;
+	ok = state_load(c, path, NULL);
+	g_live = false;
+	return ok;
 }
 
 bool diatom_state_resume(diatom_core *c, const char *path, const char *older)

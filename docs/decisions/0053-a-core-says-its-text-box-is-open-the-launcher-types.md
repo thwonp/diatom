@@ -13,8 +13,8 @@ from frontend to core, but no way for a core to say that it wants text.
 
 ## Decision
 
-- A core may export `unsigned retro_text_box(void)`, not libretro's: 0 it
-  cannot say, 1 closed, 2 open.
+- A core may export `unsigned retro_text_box(void)`, not libretro's, as
+  `retro_cheat_failed` is not (ADR-0052): 0 it cannot say, 1 closed, 2 open.
 - When it changes to open, Diatom pauses as for the menu and sends
   `PAUSED for=text`. Once for each time it opens: a box that is still open
   after the RESUME does not pause again.
@@ -30,4 +30,3 @@ from frontend to core, but no way for a core to say that it wants text.
   and opens its menu.
 - Asked once a frame, only of a core that has the function.
 - A PC keyboard is still not passed on: nothing asked for it.
-- 0051 and 0052 are left free for records of another branch.

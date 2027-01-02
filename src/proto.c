@@ -204,9 +204,12 @@ static void parse_line(char *line, diatom_msg *out)
 	else if (!strcmp(field, "SETLEVEL")) out->kind = DIATOM_MSG_SETLEVEL;
 	else if (!strcmp(field, "DISPLAY"))  out->kind = DIATOM_MSG_DISPLAY;
 	else if (!strcmp(field, "SETDISPLAY")) out->kind = DIATOM_MSG_SETDISPLAY;
+	else if (!strcmp(field, "SETBEZEL"))   out->kind = DIATOM_MSG_SETBEZEL;
 	else if (!strcmp(field, "OVERLAY"))    out->kind = DIATOM_MSG_OVERLAY;
 	else if (!strcmp(field, "CHEEVOS"))    out->kind = DIATOM_MSG_CHEEVOS;
 	else if (!strcmp(field, "SETCHEEVOS")) out->kind = DIATOM_MSG_SETCHEEVOS;
+	else if (!strcmp(field, "CHEATS"))     out->kind = DIATOM_MSG_CHEATS;
+	else if (!strcmp(field, "SETCHEATS"))  out->kind = DIATOM_MSG_SETCHEATS;
 	else if (!strcmp(field, "AUDIO"))      out->kind = DIATOM_MSG_AUDIO;
 	else if (!strcmp(field, "SETAUDIO"))   out->kind = DIATOM_MSG_SETAUDIO;
 	else if (!strcmp(field, "MUTE"))       out->kind = DIATOM_MSG_MUTE;
@@ -277,12 +280,15 @@ static void parse_line(char *line, diatom_msg *out)
 			snprintf(out->exit_preview, sizeof out->exit_preview, "%s", v);
 		else if (!strcmp(field, "shots"))
 			snprintf(out->shots, sizeof out->shots, "%s", v);
+		else if (!strcmp(field, "bezel")) snprintf(out->bezel, sizeof out->bezel, "%s", v);
 		else if (!strcmp(field, "path")) snprintf(out->path,  sizeof out->path,  "%s", v);
 		/* ADR-0026. `cheevos=` is a path on RUN rather than the set itself:
 		 * a condition string runs to kilobytes and would not survive a line
 		 * protocol, and ADR-0016 already has the launcher passing paths. */
 		else if (!strcmp(field, "cheevos"))
 			snprintf(out->cheevos, sizeof out->cheevos, "%s", v);
+		else if (!strcmp(field, "cheats"))
+			snprintf(out->cheats, sizeof out->cheats, "%s", v);
 		else if (!strcmp(field, "console")) out->console = (int)strtol(v, NULL, 10);
 		else if (!strcmp(field, "key"))  snprintf(out->key,   sizeof out->key,   "%s", v);
 		else if (!strcmp(field, "value"))snprintf(out->value, sizeof out->value, "%s", v);

@@ -63,6 +63,7 @@ typedef struct {
 	bool present_blocks;        /* does present() wait for vblank? */
 	bool mic;                   /* has a microphone: diatom_port_mic_* work */
 	bool split;                 /* draws a DS split itself (diatom_port_split) */
+	bool split_panels;          /* and each screen fills a panel of its own: no bars */
 } diatom_port_caps;
 
 /* Canonical Diatom buttons. Buttons only; the axes are diatom_port_sticks (ADR-0050).
@@ -190,6 +191,12 @@ uint64_t diatom_port_blit_us(void);
  * that looks like a design choice. */
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms);
 
+/* What the bars around the picture, or a DS split's two, show instead of black,
+ * ADR-0055: an opaque XRGB8888 image of the whole surface, drawn under the picture
+ * and everything else, or NULL for black. Shown from the next new frame on.
+ * BORROWED, until the next call. */
+void diatom_port_bezel(const uint32_t *xrgb);
+
 /* A shader chain, ADR-0041: up to three GLSL passes between the frame and the
  * display rect. The launcher owns the list and its names; this is only the
  * mechanism, so a pass is a file and two numbers. */
@@ -265,7 +272,13 @@ bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big);
  * bottom screen, in the whole frame's -0x7fff..0x7fff (top half is screen 1,
  * bottom half screen 2). True while pressed. A port with no panel: false. */
 bool diatom_port_pointer(int16_t *x, int16_t *y);
-bool diatom_port_finger(void);   /* a finger is on the panel; weak: none */
+/* Optional: a finger is on the game's panel; it then wins over Stylus Mode's
+ * cursor (stylus.h). A port without one: false. */
+bool diatom_port_finger(void);
+/* Optional: a DS picture that is not a split (one screen alone, or both in one
+ * frame) and where its bottom screen is on the panel: `bottom` (w 0: not
+ * shown), less `cover`, drawn over it. ds false: any other picture. */
+void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover);
 /* The core reads the finger over its whole picture (PokeDaisy, TortOS plorpos-oe0.41): a port with a panel passes its
  * first finger as the pointer (-1..1 over the game's picture both ways), without its own touch gestures. */
 void diatom_port_touch_core(bool on);

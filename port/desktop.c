@@ -31,6 +31,7 @@
 static SDL_Window   *g_window;
 static SDL_Renderer *g_renderer;
 static SDL_Texture  *g_texture;
+static SDL_Texture  *g_bezel;
 static int           g_tex_w, g_tex_h;
 static Uint32        g_tex_fmt;
 static diatom_filter g_tex_filter;
@@ -196,6 +197,7 @@ bool diatom_port_init(diatom_port_caps *out)
 void diatom_port_shutdown(void)
 {
 	if (g_audio)    SDL_CloseAudioDevice(g_audio);
+	if (g_bezel)    SDL_DestroyTexture(g_bezel);
 	if (g_texture)  SDL_DestroyTexture(g_texture);
 	if (g_renderer) SDL_DestroyRenderer(g_renderer);
 	if (g_window)   SDL_DestroyWindow(g_window);
@@ -254,6 +256,16 @@ bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linea
 
 static SDL_Texture   *g_ov_tex;
 
+void diatom_port_bezel(const uint32_t *xrgb)
+{
+	if (g_bezel) SDL_DestroyTexture(g_bezel);
+	g_bezel = xrgb ? SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
+	                                   WINDOW_W, WINDOW_H) : NULL;
+	if (!g_bezel) return;
+	SDL_SetTextureBlendMode(g_bezel, SDL_BLENDMODE_NONE);
+	SDL_UpdateTexture(g_bezel, NULL, xrgb, WINDOW_W * 4);
+}
+
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms)
 {
 	int sw = 0, sh = 0;
@@ -305,6 +317,7 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	if (src && g_texture) SDL_UpdateTexture(g_texture, NULL, src, (int)pitch);
 
 	SDL_RenderClear(g_renderer);
+	if (g_bezel) SDL_RenderCopy(g_renderer, g_bezel, NULL, NULL);
 	if (g_texture) {
 		r.x = dst.x; r.y = dst.y; r.w = dst.w; r.h = dst.h;
 		SDL_RenderCopy(g_renderer, g_texture, NULL, &r);

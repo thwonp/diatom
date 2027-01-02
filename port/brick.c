@@ -54,6 +54,9 @@
 #endif
 
 #include "diatom_port.h"
+#ifdef DIATOM_PORT_ZERO40
+#include "finger.h"
+#endif
 #include "gkd_gl.h"
 #include "outgate.h"
 #include "port_clock.h"
@@ -603,6 +606,22 @@ static void bright_nudge(int dir)
 	osd_show(1, g_bright, BRIGHT_LEVELS);
 }
 
+static const uint32_t *g_bezel;      /* diatom_port_bezel's image, or NULL */
+static bool g_bezel_due[FB_PAGES];   /* the launcher may have drawn over this page's */
+
+/* A pixel outside the picture: black, or the bezel's. */
+static inline uint32_t bar_px(int x, int y)
+{
+	uint32_t c;
+
+	if (!g_bezel) return g_opaque;
+	c = g_bezel[(size_t)y * (size_t)g_vinfo.xres + (size_t)x];
+	return g_opaque | (c >> 16 & 0xff) << g_vinfo.red.offset | (c >> 8 & 0xff) << g_vinfo.green.offset
+	       | (c & 0xff) << g_vinfo.blue.offset;
+}
+
+static void clear_gain_bar(uint8_t *base, diatom_rect dst);
+
 /* The one indicator, matching what the device UI draws so volume reads the same
  * in a game as on the shelf: a scrim across the very top with a 6px bar in it.
  * No glyph, no number - you know which button you just pressed.
@@ -626,6 +645,8 @@ static void draw_gain_bar(uint8_t *base)
 	         : (W * g_osd_level) / g_osd_max;
 	int y, x;
 
+	/* The scrim halves what is there, which must not be the last frame's scrim. */
+	if (g_bezel) clear_gain_bar(base, g_map_dst);
 	for (y = 0; y < pad * 2 + bar; y++) {
 		uint32_t *row = (uint32_t *)(base + (size_t)y * g_finfo.line_length);
 		for (x = 0; x < W; x++) {
@@ -648,8 +669,7 @@ static void draw_gain_bar(uint8_t *base)
 
 /* Put back what the bar covered, for the part of the band the picture does not
  * reach. Inside dst the blit has already redrawn it this frame; outside dst
- * nothing ever will, which is the whole bug. Black, because that is what the
- * margin around a picture is. */
+ * nothing ever will, which is the whole bug. */
 static void clear_gain_bar(uint8_t *base, diatom_rect dst)
 {
 	const int pad = 3, bar = 6, band = pad * 2 + bar;
@@ -664,7 +684,7 @@ static void clear_gain_bar(uint8_t *base, diatom_rect dst)
 
 		for (x = 0; x < W; x++) {
 			if (covered && x >= x0 && x < x1) continue;   /* the blit's */
-			row[x] = g_opaque;
+			row[x] = bar_px(x, y);
 		}
 	}
 }
@@ -818,7 +838,7 @@ static void draw_overlay(uint8_t *base)
  * be a different size. */
 static diatom_rect g_ov_painted[FB_PAGES];
 
-/* Black wherever `r` lies outside the picture. Inside it, the next blit has
+/* The bars again wherever `r` lies outside the picture. Inside it, the next blit has
  * already redrawn it. Writes only - the page is never read. */
 static void clear_overlay(uint8_t *base, diatom_rect r, diatom_rect dst)
 {
@@ -830,7 +850,7 @@ static void clear_overlay(uint8_t *base, diatom_rect r, diatom_rect dst)
 
 		for (x = r.x; x < r.x + r.w; x++) {
 			if (covered && x >= dst.x && x < dst.x + dst.w) continue;
-			row[x] = g_opaque;
+			row[x] = bar_px(x, y);
 		}
 	}
 }
@@ -1571,11 +1591,22 @@ void diatom_port_audio_get(char *out, size_t cap)
 	if (out && cap) snprintf(out, cap, "%s", g_audio_dev);
 }
 
+void diatom_port_bezel(const uint32_t *xrgb)
+{
+	g_bezel = xrgb;
+	g_map_valid = false;   /* the next frame paints the bars, as after a mode change */
+	gkdgl_bezel(xrgb, (int)g_vinfo.xres, (int)g_vinfo.yres);
+}
+
 bool diatom_port_init(diatom_port_caps *out)
 {
 	bool recycled;
 
 	gov_recover();
+
+	/* Off, whatever the last process left: a GPIO keeps its level when the one
+	 * that set it is killed (TortOS plorpos-0spp.58). */
+	diatom_port_rumble(0);
 
 	g_mixer_fd = open("/dev/snd/controlC0", O_RDWR);
 	g_disp_fd  = open("/dev/disp", O_RDWR);
@@ -2131,16 +2162,18 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 	/* The cache is per-frame: the source buffer is rewritten every time. */
 	g_rc_row[0] = g_rc_row[1] = -1;
 
-	/* Under a notice, keep what is drawn: see g_ov_under. Black where the
+	/* Under a notice, keep what is drawn: see g_ov_under. The bars where the
 	 * picture does not reach, as the page is there. */
 	under = g_ov_live && g_ov_under && g_ov && ov_x0() >= 0 && ov_y0() >= 0 &&
 	        (int)g_vinfo.xres <= UNDER_ROW_MAX;
 	if (under) {
-		size_t i, n = (size_t)g_ov_w * (size_t)g_ov_h;
+		uint32_t *u = g_ov_under;
+		int i, j;
 
 		uy0 = ov_y0();
 		ux0 = ov_x0();
-		for (i = 0; i < n; i++) g_ov_under[i] = opaque;
+		for (i = 0; i < g_ov_h; i++)
+			for (j = 0; j < g_ov_w; j++) *u++ = bar_px(ux0 + j, uy0 + i);
 	}
 
 	/* A whole-factor upscale maps several output rows to one source row. That row is built once in ordinary memory
@@ -2219,12 +2252,29 @@ static void blit(uint8_t *page, const void *src, int w, int h, size_t pitch,
 #undef PACK
 }
 
-/* Wipe every page to opaque black. Needed when the rect shrinks, or the
+/* One page's bars. Where the picture goes the image is black. */
+static void bezel_page(int page)
+{
+	int x, y;
+
+	for (y = 0; y < (int)g_vinfo.yres; y++) {
+		uint32_t *row = (uint32_t *)(page_base(page) + (size_t)y * g_finfo.line_length);
+
+		for (x = 0; x < (int)g_vinfo.xres; x++) row[x] = bar_px(x, y);
+	}
+	g_bezel_due[page] = false;
+}
+
+/* Wipe every page to opaque black, or to the bezel. Needed when the rect shrinks, or the
  * previous mode's picture stays framing the new one. */
 static void clear_pages(void)
 {
 	uint32_t *p = (uint32_t *)g_fb;
 	size_t n = g_fb_size / sizeof *p, i;
+	if (g_bezel) {
+		for (i = 0; i < (size_t)g_pages; i++) bezel_page((int)i);
+		return;
+	}
 	for (i = 0; i < n; i++) p[i] = g_opaque;
 }
 
@@ -2351,7 +2401,12 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 	/* A run's first frame: since the last stop, or since a recycle's init,
 	 * the launcher has panned its own pages 0 and 1, so the page on glass is
 	 * read here and never drawn into (TortOS plorpos-0spp.1.9). */
-	if (!g_presented) gl_sync_front();
+	if (!g_presented) {
+		gl_sync_front();
+		/* Its menu, and the black it leaves for us, cover the bezel. */
+		if (g_bezel && !rect_changed)
+			for (page = 0; page < g_pages; page++) g_bezel_due[page] = true;
+	}
 
 	/* Pick a page holding no role. If every page is spoken for - the panel is
 	 * consuming slower than the core produces - steal the pending one: the
@@ -2377,6 +2432,11 @@ void diatom_port_present(const void *src, int w, int h, size_t pitch,
 
 	if (g_present_debug) t0 = diatom_port_now_us();
 
+	if (g_bezel && g_bezel_due[page]) {
+		bezel_page(page);
+		g_osd_painted[page] = false;
+		g_ov_painted[page].w = 0;
+	}
 	blit(page_base(page), src, w, h, pitch, fmt, dst, inset);
 	/* Painted, or unpainted. A page keeps whatever was last written outside
 	 * dst, so the bar has to be taken off the same page it was put on - and
@@ -2806,6 +2866,7 @@ static void debug_event(const char *what, int a, int b)
 
 #ifdef DIATOM_PORT_ZERO40
 static void ts_read(void);   /* the touch panel, below with the pointer */
+static void ts_forget(void);
 #endif
 
 void diatom_port_input_poll(void)
@@ -2928,15 +2989,22 @@ static int rescale(int index, int from, int to)
 	return (index * (to - 1) + (from - 1) / 2) / (from - 1);
 }
 
-/* A level-key press, for dropping the ones queued while the launcher drove. */
-static int not_level_press(void *u, SDL_Event *e)
+/* Everything the pad said while the launcher had the screen is thrown away,
+ * and the joystick opened again. Nothing read its queue meanwhile, and the
+ * launcher grabs the pad under a port's or a video's menu, so SDL could hand
+ * on a MENU press whose release it would never see: a hold, and the switcher
+ * over the game just picked (plorpos-npx5). Reopening forgets what SDL
+ * thinks is down; a level key pressed on the shelf goes with the rest. */
+static void pad_forget(void)
 {
-	int b;
-
-	(void)u;
-	if (e->type != SDL_JOYBUTTONDOWN) return 1;
-	b = joy_index(e->jbutton.button);
-	return !(b == JOY_VOL_UP || b == JOY_VOL_DN);
+	if (g_joy) {
+		SDL_JoystickClose(g_joy);
+		g_joy = SDL_JoystickOpen(0);
+	}
+	SDL_PumpEvents();
+	SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYBUTTONUP);
+	g_buttons = g_stick_bits = 0;
+	memset(g_raw_stick, 0, sizeof g_raw_stick);
 }
 
 void diatom_port_level_invalidate(void)
@@ -2948,17 +3016,14 @@ void diatom_port_level_invalidate(void)
 	 * state is a memory of a world this process was not watching. */
 	g_jack_was = -1;
 
-	/* And the level keys pressed meanwhile - on the shelf, in the launcher's
-	 * menu. Nothing pumped SDL's queue then, so they are all still in it, and
-	 * the first poll acted on each: a Vol+ on the shelf came back as a volume
-	 * step and a bar at the next game's start (seen 2026-09-29). Only those
-	 * presses go; the pad's releases stay, or a button would be left held. */
-	SDL_PumpEvents();
-	SDL_FilterEvents(not_level_press, NULL);
+	pad_forget();
 	/* And no level key repeats on from before: one held into the menu
 	 * would step on after Continue (plorpos-gkd.50.26's bug, in the
 	 * launcher); a new press starts a new hold. */
 	memset(g_level_next_us, 0, sizeof g_level_next_us);
+#ifdef DIATOM_PORT_ZERO40
+	ts_forget();
+#endif
 }
 
 /* `*count` is positions, not a maximum index, so it is one MORE than the
@@ -3125,15 +3190,44 @@ bool diatom_port_ds_overlay(diatom_rect big, diatom_rect small, bool top_big)
 }
 #ifdef DIATOM_PORT_ZERO40
 /* The Zero 40's touch panel (axs_ts, five type-B slots in panel pixels) as the
- * libretro pointer: the first finger, over the picture as drawn - for the DS
- * frame shown whole (Even Split there), the bottom screen is its lower half,
- * which reads 0..0x7fff down, as the split ports' bottom screen does. The
+ * libretro pointer: the first finger (finger.h), over a DS's bottom screen
+ * where the layout has it, or over the whole picture of any other core. The
  * firmware SDL delivers no fingers, so evdev directly (TortOS plorpos-auv.4). */
 #define TS_SLOTS 5
 static int  g_ts_fd = -1;
 static uint64_t g_ts_tried;
 static int  g_ts_slot, g_ts_max_x = 480, g_ts_max_y = 800;
 static struct { bool down, was, moved; int x, y; } g_ts[TS_SLOTS];
+static finger g_fin;               /* finger.h; ids are slots */
+static bool        g_ds;
+static diatom_rect g_ds_bot, g_ds_cover;
+
+/* What is on the glass now, asked of the kernel; none of it is the game's.
+ * Slot and positions too: the kernel names them only when they change, and the
+ * change may have been in what was thrown away (TortOS plorpos-vnkw.1). */
+static void ts_sync(void)
+{
+	struct { __u32 code; __s32 v[TS_SLOTS]; } q;
+	struct input_absinfo a;
+	int n = 0;
+
+	if (ioctl(g_ts_fd, EVIOCGABS(ABS_MT_SLOT), &a) == 0 && a.value >= 0 && a.value < TS_SLOTS)
+		g_ts_slot = a.value;
+	q.code = ABS_MT_POSITION_X;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) >= 0)
+		for (int i = 0; i < TS_SLOTS; i++) g_ts[i].x = q.v[i];
+	q.code = ABS_MT_POSITION_Y;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) >= 0)
+		for (int i = 0; i < TS_SLOTS; i++) g_ts[i].y = q.v[i];
+	q.code = ABS_MT_TRACKING_ID;
+	if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) < 0) return;
+	for (int i = 0; i < TS_SLOTS; i++) {
+		g_ts[i].down = g_ts[i].was = q.v[i] >= 0;
+		g_ts[i].moved = false;
+		n += g_ts[i].down;
+	}
+	finger_reset(&g_fin, n);
+}
 
 static void ts_open(void)
 {
@@ -3153,6 +3247,7 @@ static void ts_open(void)
 			if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &a) == 0 && a.maximum > 0) g_ts_max_x = a.maximum;
 			if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &a) == 0 && a.maximum > 0) g_ts_max_y = a.maximum;
 			g_ts_fd = fd;
+			ts_sync();
 			return;
 		}
 		close(fd);
@@ -3181,25 +3276,51 @@ static void ts_read(void)
 				q.code = ABS_MT_POSITION_Y;
 				if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof q), &q) == 0) g_ts[g_ts_slot].y = q.v[g_ts_slot];
 			}
-			for (int i = 0; i < TS_SLOTS; i++) { g_ts[i].was = g_ts[i].down; g_ts[i].moved = false; }
-		}
+			for (int i = 0; i < TS_SLOTS; i++) {
+				float x = (float)g_ts[i].x * (float)g_vinfo.xres / (float)g_ts_max_x;
+				float y = (float)g_ts[i].y * (float)g_vinfo.yres / (float)g_ts_max_y;
+
+				if (g_ts[i].down && !g_ts[i].was)
+					finger_down(&g_fin, i, x, y, (int)g_vinfo.xres, (int)g_vinfo.yres, diatom_port_now_us());
+				else if (g_ts[i].down && g_ts[i].moved) finger_move(&g_fin, i, x, y);
+				else if (!g_ts[i].down && g_ts[i].was) finger_up(&g_fin, i);
+				g_ts[i].was = g_ts[i].down;
+				g_ts[i].moved = false;
+			}
+		} else if (ev.type == EV_SYN && ev.code == SYN_DROPPED) ts_sync();
 	}
+	finger_frame(&g_fin, diatom_port_now_us());
+}
+
+/* The launcher had the screen: what it left in the queue goes, and a finger
+ * still down from then is not the game's (TortOS plorpos-erep). */
+static void ts_forget(void)
+{
+	struct input_event ev[32];
+
+	if (g_ts_fd < 0) return;
+	while (read(g_ts_fd, ev, sizeof ev) > 0) { }
+	ts_sync();
+}
+
+bool diatom_port_finger(void) { return g_fin.down; }
+/* Not in a DS game (TortOS gesture_read), a pinch is the launcher's: the first
+ * finger waits for a second. */
+void diatom_port_core_name(const char *name) { g_fin.hold = name && !strcmp(name, "PokeDaisy"); }
+void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
+{
+	g_ds = ds;
+	g_ds_bot = bottom;
+	g_ds_cover = cover;
 }
 
 bool diatom_port_pointer(int16_t *x, int16_t *y)
 {
-	const diatom_rect d = g_host_dst;
-	float px, py, fx, fy;
+	const diatom_rect none = { 0, 0, 0, 0 };
 
-	if (!g_ts[0].down || !g_map_valid || d.w <= 0 || d.h <= 0) return false;
-	px = (float)g_ts[0].x * (float)g_vinfo.xres / (float)g_ts_max_x;
-	py = (float)g_ts[0].y * (float)g_vinfo.yres / (float)g_ts_max_y;
-	fx = (px - d.x) / d.w;
-	fy = (py - d.y) / d.h;
-	if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return false;
-	*x = (int16_t)((fx * 2 - 1) * 0x7fff);
-	*y = (int16_t)((fy * 2 - 1) * 0x7fff);
-	return true;
+	if (!g_map_valid) return false;
+	if (g_ds) return finger_over(&g_fin, g_ds_bot, true, g_ds_cover, x, y);
+	return finger_over(&g_fin, g_host_dst, false, none, x, y);
 }
 #else
 bool diatom_port_pointer(int16_t *x, int16_t *y) { (void)x; (void)y; return false; }

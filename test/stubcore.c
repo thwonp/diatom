@@ -49,10 +49,26 @@
  * screen that does not change, then two a call; =option: as its ppsspp_frameskip says, held
  * to full speed when that is on, as PPSSPP holds itself.
  *
+ * STUBCORE_FRAMES=FILE writes the frame number to FILE as each frame begins.
+ *
+ * STUBCORE_PROGRESS=MS says its progress (SET_MESSAGE_EXT) for the first 20 calls of a game, MS each and no picture or
+ * sound, as arqN64 does while it makes a game's shaders (TortOS plorpos-0spp.72).
+ *
  * STUBCORE_NOSTATE=1 has no states, as native PICO-8, and STUBCORE_END=FILE ends the game by itself (SHUTDOWN) while FILE
- * is there (TortOS plorpos-prsg.3). STUBCORE_RAM=FILE writes FILE as each frame begins.
+ * is there (TortOS plorpos-prsg.3).
  *
  * STUBCORE_BOX=FILE says what is in FILE, a digit, for its text box, and appends each key to FILE.keys.
+ *
+ * STUBCORE_CHEATLOG=FILE appends each cheat call, load, reset and unload to FILE.
+ *
+ * STUBCORE_RAM=FILE writes sysram[16..31] to FILE as each frame begins, and has a
+ * state load and a reset put zeros there, as if from before any cheat. With
+ * STUBCORE_MAP=1 too, those 16 bytes are declared as a memory map: the last 8
+ * first, then the first 8.
+ *
+ * STUBCORE_DS=1 draws a DS's frame, 256x384, that neither moves nor changes its size; =dupe: no new one after 30.
+ *
+ * STUBCORE_ASPECT=1.1111 is the shape it asks for, in place of 4:3.
  *
  * STUBCORE_LATE=1 takes "the frontend is late" as DSperate does, until told otherwise, and says at the end how many
  * calls in a row were told so. Every 40th call takes 60 ms, so that a frontend locked to its panel has a frame to catch up.
@@ -62,6 +78,8 @@
  *
  * Test fixture. Not part of Diatom's runtime.
  */
+#include <unistd.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +168,11 @@ void retro_set_environment(retro_environment_t cb)
 		static const struct retro_variable v[] = { { "ppsspp_frameskip", "Frameskip; disabled|1|2" }, { NULL, NULL } };
 		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
 	}
+	/* PPSSPP's cheats option, while this file is there: read as it reads it, at load and after "updated". */
+	if (getenv("STUBCORE_PSP") && !access(getenv("STUBCORE_PSP"), F_OK)) {
+		static const struct retro_variable v[] = { { "ppsspp_cheats", "Cheats; disabled|enabled" }, { NULL, NULL } };
+		cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void *)v);
+	}
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
 	if (getenv("STUBCORE_BOX")) cb(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &(struct retro_keyboard_callback){ box_key });
 	if (cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &ver) && ver >= 1) {
@@ -185,6 +208,12 @@ void retro_get_system_info(struct retro_system_info *info)
 	info->block_extract    = true;
 }
 
+static float aspect(void)
+{
+	const char *a = getenv("STUBCORE_ASPECT");
+	return a ? (float)atof(a) : 4.0f / 3.0f;
+}
+
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
 	memset(info, 0, sizeof *info);
@@ -192,7 +221,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 	info->geometry.base_height  = cur_h;
 	info->geometry.max_width    = MAX_W;
 	info->geometry.max_height   = MAX_H;
-	info->geometry.aspect_ratio = 4.0f / 3.0f;
+	info->geometry.aspect_ratio = aspect();
 	info->timing.fps            = FPS;
 	info->timing.sample_rate    = RATE;
 }
@@ -289,22 +318,65 @@ static int mic_peak;
 static double mic_sq;
 
 static void late_status(bool active, unsigned occupancy, bool underrun);
+static uint8_t sysram[256];
+
+static void ram_declare(void)
+{
+	static struct retro_memory_descriptor d[3];
+	static struct retro_memory_map map = { d, 3 };
+
+	if (!env || !getenv("STUBCORE_MAP")) return;
+	d[0].ptr = sysram;                                    /* not the game's RAM */
+	d[0].len = 16;
+	d[1].flags = d[2].flags = RETRO_MEMDESC_SYSTEM_RAM;
+	d[1].ptr = d[2].ptr = sysram;
+	d[1].offset = 24;
+	d[2].offset = 16;
+	d[1].len = d[2].len = 8;
+	env(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+}
+
+static void ram_dump(void)
+{
+	const char *path = getenv("STUBCORE_RAM");
+	char tmp[1024];
+	FILE *f;
+	int i;
+
+	if (!path) return;
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	if (!(f = fopen(tmp, "w"))) return;
+	for (i = 16; i < 32; i++) fprintf(f, "%02x", sysram[i]);
+	fclose(f);
+	rename(tmp, path);
+}
+
+static void ram_old(void) { if (getenv("STUBCORE_RAM")) memset(sysram + 16, 0, 16); }
+
+static void psp_read(void);
+static int progress_done;   /* STUBCORE_PROGRESS: back to 0 with each game */
+
 bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
-	(void)game;                                  /* content is optional here */
+	/* Content is optional here; one named refuse* is refused. */
+	if (game && game->path && strstr(game->path, "/refuse")) return false;
 	crash_configure();
 	if (getenv("STUBCORE_LATE")) {
 		struct retro_audio_buffer_status_callback cb = { late_status };
 		env(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, &cb);
 	}
+	if (getenv("STUBCORE_DS")) cur_h = 384;
 	/* A new game starts at frame zero. The core is resident across games
 	 * (ADR-0006), so without this the counter carries over and every fixture
 	 * built on it - the geometry toggle, the crash frame, sysram - means
 	 * something different on the second game than on the first. */
 	frame = 0;
+	progress_done = 0;
 	disc_index = 0;
 	disc_ejected = false;
+	ram_old();
+	ram_declare();
 	/* Offered by every real core and discarded by Diatom until ADR-0020. The
 	 * port-1 entry is here so the "port 0 only" filter has something to
 	 * exclude rather than being untested. */
@@ -334,6 +406,7 @@ bool retro_load_game(const struct retro_game_info *game)
 			mic = NULL;
 		}
 	}
+	psp_read();
 	return env && env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
 }
 bool retro_load_game_special(unsigned t, const struct retro_game_info *i, size_t n)
@@ -367,15 +440,37 @@ static void late_frame(void)
 	if (late_calls % 40 == 0) { struct timespec ts = { 0, 60000000L }; nanosleep(&ts, NULL); }
 }
 
+/* STUBCORE_CHEATLOG=FILE: every call that matters to a cheat, in order. */
+static void cheat_log(const char *fmt, ...)
+{
+	const char *path = getenv("STUBCORE_CHEATLOG");
+	FILE *f = path ? fopen(path, "a") : NULL;
+	va_list ap;
+
+	if (!f) return;
+	va_start(ap, fmt);
+	vfprintf(f, fmt, ap);
+	va_end(ap);
+	fclose(f);
+}
+
 void retro_unload_game(void)
 {
 	if (getenv("STUBCORE_LATE"))
 		fprintf(stderr, "stubcore: told late in %u of %u calls, %u in a row\n", late_all, late_calls, late_worst);
+	cheat_log("UNLOAD\n");
 	if (!mic) return;
 	fprintf(stderr, "stubcore: mic %llu samples, peak %d, rms %.0f\n",
 	        mic_n, mic_peak, mic_n ? sqrt(mic_sq / (double)mic_n) : 0.0);
 	mic_if.close_mic(mic);
 	mic = NULL;
+}
+/* What it reads goes in STUBCORE_CHEATLOG. */
+static void psp_read(void)
+{
+	struct retro_variable v = { "ppsspp_cheats", NULL };
+
+	if (env && env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value) cheat_log("option %s\n", v.value);
 }
 unsigned retro_get_region(void) { return RETRO_REGION_PAL; }
 
@@ -383,7 +478,7 @@ size_t retro_serialize_size(void) { return getenv("STUBCORE_NOSTATE") ? 0 : size
 bool retro_serialize(void *d, size_t n)
 { if (getenv("STUBCORE_NOSTATE") || n < sizeof frame) return false; memcpy(d, &frame, sizeof frame); return true; }
 bool retro_unserialize(const void *d, size_t n)
-{ if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
+{ cheat_log("LOAD\n"); ram_old(); if (n < sizeof frame) return false; memcpy(&frame, d, sizeof frame); return true; }
 
 /* A block of "system RAM", so the achievement path (ADR-0025, ADR-0026) has
  * something real to read. Deliberately predictable: an achievement condition
@@ -399,8 +494,6 @@ bool retro_unserialize(const void *d, size_t n)
  *
  * Only SYSTEM_RAM. Exposing SAVE_RAM would make the frontend start writing
  * .srm files for a core that has nothing to save. */
-static uint8_t sysram[256];
-
 static void sysram_tick(void)
 {
 	sysram[0] = (uint8_t)(frame & 0xff);
@@ -425,31 +518,57 @@ size_t retro_get_memory_size(unsigned id)
 		return getenv("STUBCORE_SRAM") ? sizeof sram : 0;
 	return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof sysram : 0;
 }
-void retro_reset(void) { frame = 0; }
-void retro_cheat_reset(void) { }
+void retro_reset(void) { frame = 0; ram_old(); cheat_log("RESET\n"); }
+static unsigned cheats_bad;   /* codes that start with "bad" fail, with "bad loop" for running too long */
+static unsigned cheats_long;
+void retro_cheat_reset(void) { cheat_log("clear\n"); cheats_bad = cheats_long = 0; }
 void retro_cheat_set(unsigned i, bool e, const char *c)
-{ (void)i; (void)e; (void)c; }
+{ cheat_log("%u %d %s\n", i, e, c); if (i < 32 && !strncmp(c, "bad", 3)) cheats_bad |= 1u << i;
+  if (i < 32 && !strncmp(c, "bad loop", 8)) cheats_long |= 1u << i; }
+int retro_cheat_failed(unsigned i) { return i > 31 ? 0 : cheats_long >> i & 1 ? 2 : cheats_bad >> i & 1; }
 
 static uint16_t rgb565(int r, int g, int b)
 {
 	return (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
 }
 
+static bool progress_step(void)
+{
+	const char *ms = getenv("STUBCORE_PROGRESS");
+	struct retro_message_ext m = { "Compiling: ", 1000, 2, RETRO_LOG_INFO, RETRO_MESSAGE_TARGET_OSD,
+	                               RETRO_MESSAGE_TYPE_PROGRESS, 0 };
+
+	if (!ms || progress_done >= 20) return false;
+	nanosleep(&(struct timespec){ 0, atoi(ms) * 1000000L }, NULL);
+	m.progress = (int8_t)(++progress_done * 5);
+	env(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &m);
+	video_cb(NULL, BASE_W, BASE_H, 0);
+	return true;
+}
+
 void retro_run(void)
 {
 	int x, y, xs;
+	const char *ds;
 	int16_t audio[AUDIO_MAX_FRAMES * 2];
 	size_t n, i;
 	int16_t held;
 
 	late_frame();
+	if (progress_step()) return;
 	mic_frame();
-	if (getenv("STUBCORE_RAM")) {
-		FILE *f = fopen(getenv("STUBCORE_RAM"), "w");
+	if (getenv("STUBCORE_FRAMES")) {
+		FILE *f = fopen(getenv("STUBCORE_FRAMES"), "w");
 
 		if (f) { fprintf(f, "%u\n", (unsigned)frame); fclose(f); }
 	}
+	ram_dump();
 	if (getenv("STUBCORE_END") && !access(getenv("STUBCORE_END"), F_OK)) env(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+	if (getenv("STUBCORE_PSP")) {
+		bool updated = false;
+
+		if (env(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) psp_read();
+	}
 	/* Die from inside retro_run, on a frame late enough that RUNNING has long
 	 * gone out and the frontend is in its steady loop. Doing it on frame 0
 	 * would land during the warmup and prove less. */
@@ -510,7 +629,7 @@ void retro_run(void)
 	 * when a game opens a menu. This is the path 3 of 6 measured cores take and
 	 * the one most likely to be broken by an implementation that computes the
 	 * destination rect once at load. */
-	if (frame && frame % 300 == 0) {
+	if (frame && frame % 300 == 0 && !getenv("STUBCORE_DS")) {
 		struct retro_game_geometry g;
 		cur_w = (cur_w == BASE_W) ? WIDE_W : BASE_W;
 		memset(&g, 0, sizeof g);
@@ -518,7 +637,7 @@ void retro_run(void)
 		g.base_height  = cur_h;
 		g.max_width    = MAX_W;
 		g.max_height   = MAX_H;
-		g.aspect_ratio = 4.0f / 3.0f;
+		g.aspect_ratio = aspect();
 		env(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 	}
 
@@ -530,6 +649,7 @@ void retro_run(void)
 	 * modes renders correctly and demonstrates nothing, because the box really
 	 * is half as wide in hires. Scaling x by this factor is what makes the
 	 * comparison honest. */
+	ds = getenv("STUBCORE_DS");
 	xs = cur_w / BASE_W;                 /* 1 at base, 2 at hires */
 
 	if (box_x < 0) box_x = 0;
@@ -539,7 +659,7 @@ void retro_run(void)
 
 	for (y = 0; y < cur_h; y++) {
 		for (x = 0; x < cur_w; x++) {
-			int v = ((x / xs + frame) / 16 + (y / 16)) & 1;
+			int v = ((x / xs + (ds ? 0 : frame)) / 16 + (y / 16)) & 1;
 			fb[y * cur_w + x] = v ? rgb565(24, 24, 32) : rgb565(48, 52, 64);
 		}
 	}
@@ -564,7 +684,7 @@ void retro_run(void)
 		for (x = box_x * xs; x < (box_x + 32) * xs && x < cur_w; x++)
 			fb[y * cur_w + x] = rgb565(220, 90, 40);
 
-	video_cb(fb, (unsigned)cur_w, (unsigned)cur_h, (size_t)cur_w * sizeof(uint16_t));
+	video_cb(ds && !strcmp(ds, "dupe") && frame > 30 ? NULL : fb, (unsigned)cur_w, (unsigned)cur_h, (size_t)cur_w * sizeof(uint16_t));
 
 	for (i = 0; i < n; i++) {
 		int16_t s = (int16_t)(sin(phase) * 2200.0);

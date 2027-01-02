@@ -60,6 +60,9 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
  * below 1 is see-through, which reads as black on the GKD, and a shader is
  * free to leave any alpha it likes. */
 void gkdgl_draw(int sw, int sh, diatom_rect dst, bool none_linear);
+/* What gkdgl_draw and gkdgl_draw_split put under the picture: diatom_port_bezel's
+ * image, w x h over the whole surface, or NULL. May be set with no context up. */
+void gkdgl_bezel(const uint32_t *xrgb, int w, int h);
 /* The DS's two screens: the frame's top half into `top`, bottom half into
  * `bot` (plorpos-3yv.47). */
 void gkdgl_draw_split(int sw, int sh, diatom_rect top, diatom_rect bot, bool linear);

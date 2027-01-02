@@ -29,6 +29,8 @@
 #include <sys/prctl.h>   /* the thread's name, on_crash */
 #endif
 
+#include "bezel.h"
+#include "cheats.h"
 #include "cheevos.h"
 #include "diatom.h"
 #include "hotkeys.h"
@@ -68,9 +70,11 @@ typedef struct diatom_session {
 	const char   *older;      /* a free slot for state_load if the save is newer; NULL = load it regardless */
 	const char   *preview;    /* BMP of the frame, written on pause and exit */
 	const char   *exit_preview; /* state_exit's picture: a save hotkey writes it too (TortOS plorpos-rgds.43) */
+	const char   *bezel;      /* the bars' images, a folder; NULL or empty is none */
 	const char   *shots;      /* the screenshot hotkey's folder, plorpos-gkd.86.2 */
 	const char   *firmware;   /* what the launcher says this content needs */
 	const char   *cheevos;    /* an achievement set to watch, ADR-0026 */
+	const char   *cheats;     /* codes that are on, plorpos-4a6l */
 	int           console;    /* which console's address space it is written against */
 	int           disc;       /* image to start an .m3u on, -1 = the core's choice */
 	bool          dualshock;  /* a DualShock in port 0, not the plain pad (ADR-0050) */
@@ -84,6 +88,8 @@ typedef struct diatom_session {
 static bool state_plane_msg(const diatom_msg *m);
 static void levels_forget(void);
 static void apply_display(int mode, diatom_filter filter);
+/* Optional port hook: where a finger finds a DS's bottom screen (diatom_port.h). */
+__attribute__((weak)) void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover) { (void)ds; (void)bottom; (void)cover; }
 /* Which DS screen is the big one: the swap hotkey's (plorpos-3yv.47). */
 /* Menu held 700 ms, seen by the main loop itself (plorpos-gl5.4). */
 static bool g_menu_held_switcher;
@@ -670,6 +676,30 @@ void diatom_on_video(const void *data, unsigned w, unsigned h, size_t pitch)
 	g_frame_fresh = true;
 }
 
+/* A core that works before its first picture says how far it is (SET_MESSAGE_EXT, TortOS plorpos-0spp.72). The launcher
+ * has the words, so it is told and answers with an OVERLAY: `PROGRESS percent=`, each new value, ended by 100. Only once
+ * it has gone on for half a second from the first call: a start whose shaders are all kept is through it before that and
+ * says nothing. */
+#define PROGRESS_AFTER_US 500000u
+static uint64_t g_progress_us;      /* since when, 0 for none */
+static int      g_progress = -1;    /* the last value sent, -1 for none */
+
+void diatom_on_progress(int percent)
+{
+	const uint64_t now = diatom_port_now_us();
+
+	if (percent > 100) percent = 100;
+	if (!g_progress_us) g_progress_us = now;
+	if (percent != g_progress && (g_progress >= 0 || (percent < 100 && now - g_progress_us >= PROGRESS_AFTER_US))) {
+		g_progress = percent;
+		diatom_proto_send("PROGRESS\tpercent=%d", percent);
+	}
+	if (percent == 100) {
+		g_progress_us = 0;
+		g_progress = -1;
+	}
+}
+
 /* Raised for the warmup frames only. Their audio is pre-roll for a game that
  * has not started, produced by three unpaced calls to retro_run, and queueing
  * it is what filled the buffer before the paced loop ever ran:
@@ -706,6 +736,7 @@ static void usage(void)
 		"              [--pad dualshock]    PlayStation: a DualShock in port 1, ADR-0050\n"
 		"              [--pad analog]       N64, Dreamcast, PSP: the stick is not the d-pad too\n"
 		"              [--frames <n>] [--shot <file.bmp>] [--preview-on-exit <file.bmp>]\n"
+		"              [--bezel <dir>]     images for the black bars, ADR-0055\n"
 		"              [--shots <dir>]     the screenshot hotkey's folder, made if missing\n"
 		"              [--socket <path>]   launcher protocol, ADR-0009\n"
 		"              [--cores <dir>]     map every core there before listening\n"
@@ -832,6 +863,9 @@ static void blit_screen(uint8_t *canvas, size_t cpitch, diatom_rect r,
 static void *g_canvas;
 static size_t g_canvas_cap;
 static diatom_scale_mode g_canvas_mode;
+/* What of the panel the frame has: g_dst, but with a bezel up only the box round a
+ * DS layout's screens, as the canvas's own black would cover the bars (ADR-0055). */
+static diatom_rect g_box;
 /* The DS's one-screen and Overlay layouts: the big screen at 4:3, filling the
  * panel, or at a whole multiple (fill=, TortOS plorpos-6ei.12, .17). Kept
  * across games, as the mode. */
@@ -930,6 +964,13 @@ static void present_frame(bool fresh)
 	uint8_t *src = fresh ? g_frame : NULL;
 	int h = g_frame_h;
 
+	/* No picture yet and the core says how far it is: black, for the launcher's notice to be on. */
+	if (!g_frame_w && g_progress >= 0) {
+		static const uint32_t black[16 * 16];
+
+		diatom_port_present(black, 16, 16, (size_t)16 * bpp, g_policy.pixfmt, g_box, g_filter);
+		return;
+	}
 	if (g_frame_h == g_frame_w * 3 / 2
 	    && (m == DIATOM_SCALE_DS_TOP_FOCUS || m == DIATOM_SCALE_DS_BOTTOM_FOCUS
 	        || (is_overlay(m) && !g_caps.split))) {
@@ -952,9 +993,16 @@ static void present_frame(bool fresh)
 			if (is_overlay(m)) compose_overlay(m == DIATOM_SCALE_DS_TOP_OVERLAY, bpp);
 			else               compose_focus(m == DIATOM_SCALE_DS_TOP_FOCUS, bpp);
 		}
-		if (g_canvas && g_canvas_mode == m)
-			diatom_port_present(fresh ? g_canvas : NULL, g_caps.surface_w, g_caps.surface_h,
-			                    (size_t)g_caps.surface_w * bpp, g_policy.pixfmt, g_dst, g_filter);
+		if (g_canvas && g_canvas_mode == m) {
+			static diatom_rect shown;
+			const size_t pitch = (size_t)g_caps.surface_w * bpp;
+
+			/* Another part of it is another picture to the port, a dupe or not. */
+			if (memcmp(&shown, &g_box, sizeof shown)) fresh = true;
+			shown = g_box;
+			src = (uint8_t *)g_canvas + (size_t)g_box.y * pitch + (size_t)g_box.x * bpp;
+			diatom_port_present(fresh ? src : NULL, g_box.w, g_box.h, pitch, g_policy.pixfmt, g_box, g_filter);
+		}
 		return;
 	}
 	if ((m == DIATOM_SCALE_DS_TOP || m == DIATOM_SCALE_DS_BOTTOM)
@@ -972,8 +1020,10 @@ static void present_frame(bool fresh)
 }
 static void apply_display(int mode, diatom_filter filter)
 {
-	diatom_rect top, bot;
+	const diatom_scale_mode m = diatom_modes[mode].mode;
+	diatom_rect top, bot, touch = { 0, 0, 0, 0 }, cover = { 0, 0, 0, 0 };
 	char screens[128] = "";
+	bool split = false;
 
 	g_mode   = mode;
 	g_filter = filter;
@@ -996,6 +1046,7 @@ static void apply_display(int mode, diatom_filter filter)
 	if ((g_caps.split || !is_overlay(diatom_modes[mode].mode))
 	    && diatom_ds_rects(diatom_modes[mode].mode, g_base_w, g_base_h,
 	                       g_caps.surface_w, g_caps.surface_h, g_ds_fill, &top, &bot)) {
+		split = g_caps.split;       /* else the frame is drawn whole, at g_dst */
 		diatom_port_split(true, top, bot);
 		/* The preview is the raw stacked core frame. Its consumer needs
 		 * both actual destinations, not the single-frame fallback rect. */
@@ -1007,6 +1058,28 @@ static void apply_display(int mode, diatom_filter filter)
 		diatom_rect z = { 0, 0, 0, 0 };
 		diatom_port_split(false, z, z);
 	}
+	g_box = g_dst;
+	if (split && g_caps.split_panels)
+		g_box = (diatom_rect){ 0, 0, g_caps.surface_w, g_caps.surface_h };
+	else if (ds_stacked())
+		g_box = diatom_ds_box(m, g_base_w, g_base_h, g_caps.surface_w, g_caps.surface_h, g_ds_fill,
+		                      g_caps.split, g_dst);
+	if (!diatom_bezel_pick(g_caps.surface_w, g_caps.surface_h, g_box)) g_box = g_dst;
+	/* Where a finger finds the bottom screen when no split says it. */
+	if (ds_stacked() && !split) {
+		if (m == DIATOM_SCALE_DS_BOTTOM) touch = g_dst;
+		else if (m == DIATOM_SCALE_DS_TOP_FOCUS)
+			diatom_ds_focus_rects(g_caps.surface_w, g_caps.surface_h, true, &top, &touch);
+		else if (m == DIATOM_SCALE_DS_BOTTOM_FOCUS)
+			diatom_ds_focus_rects(g_caps.surface_w, g_caps.surface_h, false, &touch, &top);
+		else if (m == DIATOM_SCALE_DS_TOP_OVERLAY)
+			diatom_ds_overlay_rects(g_caps.surface_w, g_caps.surface_h, g_ds_fill, &top, &touch);
+		else if (m == DIATOM_SCALE_DS_BOTTOM_OVERLAY)
+			diatom_ds_overlay_rects(g_caps.surface_w, g_caps.surface_h, g_ds_fill, &touch, &cover);
+		else if (m != DIATOM_SCALE_DS_TOP)      /* the stacked frame whole */
+			touch = (diatom_rect){ g_dst.x, g_dst.y + g_dst.h / 2, g_dst.w, g_dst.h - g_dst.h / 2 };
+	}
+	diatom_port_ds_touch(ds_stacked() && !split, touch, cover);
 	printf("diatom: display %-10s %-7s %4dx%-4d at %4d,%-4d  %s%s\n",
 	       diatom_modes[mode].name, filter_name(filter),
 	       g_dst.w, g_dst.h, g_dst.x, g_dst.y, diatom_modes[mode].note,
@@ -1174,14 +1247,25 @@ static bool g_ff_quieted_us;
 /* Every load the player asks for while a game runs: the Quick Load hotkey and
  * the launcher's LOAD. Rewind does not step back past a load that worked; a
  * refused one leaves the machine, and so the history, as it was. */
-static bool g_load_unshown;   /* a load worked and no frame has run since */
+static bool g_load_unshown;   /* a load or Reset worked and no frame has run since */
+
+/* The game is somewhere else now: rewind starts again from there. */
+static void forget_history(void)
+{
+	diatom_rewind_clear();
+	g_load_unshown = true;
+}
 
 static bool load_state(const char *path)
 {
+	bool ok;
+
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
-	if (!diatom_state_load(g_core, path)) return false;
-	diatom_rewind_clear();
-	g_load_unshown = true;
+	diatom_cheats_lift(g_core);
+	ok = diatom_state_load_live(g_core, path);
+	diatom_cheats_apply(g_core);
+	if (!ok) return false;
+	forget_history();
 	return true;
 }
 
@@ -1442,9 +1526,12 @@ static bool menu_pause(const diatom_session *sn, const char *why)
 #endif
 			diatom_disk_close(g_core);
 			diatom_disk_settle(g_core);
+			diatom_cheats_lift(g_core);
 			g_core->reset();
+			diatom_cheats_apply(g_core);
 			/* Same reason as a state load, one step further: the game is
 			 * back at the title screen and nothing in progress survived. */
+			forget_history();
 			diatom_cheevos_runtime_reset();
 			diatom_proto_send("RESETDONE");
 			break;
@@ -2043,14 +2130,19 @@ static void disc_set(const diatom_msg *m)
 #if defined(PLATFORM_ANDROID)
 	g_exit_saved = false;
 #endif
+	diatom_cheats_lift(g_core);
 	if (m->index < 0 || !diatom_disk_swap(g_core, (unsigned)m->index)) {
 		diatom_proto_send("ERROR\tcode=bad_disc\tmsg=%d", m->index);
 	} else {
 		/* Rewinding across the swap would restore the old disc's RAM with
-		 * the new disc in the drive. History starts again here. */
-		diatom_rewind_reset(g_core);
+		 * the new disc in the drive. History starts again here. Cleared,
+		 * not reset: reset puts the player's rewind speed back to the
+		 * build's default, Off on the handhelds, and the launcher sends
+		 * it only after RUN (TortOS plorpos-lxzb.38). */
+		diatom_rewind_clear();
 		g_rewind_active = false;
 	}
+	diatom_cheats_apply(g_core);
 	disc_emit();
 }
 
@@ -2088,6 +2180,10 @@ static bool state_plane_msg(const diatom_msg *m)
 		apply_display(g_mode, g_filter);
 		return true;
 	case DIATOM_MSG_SETDISPLAY: display_set(m); return true;
+	case DIATOM_MSG_SETBEZEL:   /* answered with DISPLAY, as SETDISPLAY is */
+		diatom_bezel_dir(m->path);
+		apply_display(g_mode, g_filter);
+		return true;
 	case DIATOM_MSG_OVERLAY:
 		/* Not on the state plane's query/write shape, because there is no
 		 * state to query: it is a thing that happens and then stops. The
@@ -2101,6 +2197,14 @@ static bool state_plane_msg(const diatom_msg *m)
 		if (m->console) diatom_cheevos_set_console((unsigned)m->console);
 		diatom_cheevos_load(m->path);
 		diatom_cheevos_emit();
+		return true;
+	case DIATOM_MSG_CHEATS: diatom_cheats_emit(g_core); return true;
+	case DIATOM_MSG_SETCHEATS:
+		/* Answered with the count, so a launcher can tell a list that is on
+		 * from a file that would not open. */
+		if (diatom_cheats_load(g_core, m->path) < 0)
+			diatom_proto_send("ERROR\tcode=bad_cheats\tmsg=%s", m->path);
+		else diatom_cheats_emit(g_core);
 		return true;
 	case DIATOM_MSG_SPEED:
 		diatom_proto_send("SPEED\tspeed=%d", g_ff_speed);
@@ -2275,6 +2379,9 @@ static int run_session_inner(const diatom_session *sn)
 	g_frame_pitch = 0;
 	g_frame_fresh = false;
 	g_frame_gpu = false;
+	if (g_progress >= 0) diatom_port_overlay(NULL, 0, 0, 0);   /* the last game was left in the middle of it */
+	g_progress_us = 0;
+	g_progress = -1;
 
 	uint64_t st0 = diatom_port_now_us(), st1, st2, st3, st4;
 
@@ -2299,7 +2406,8 @@ static int run_session_inner(const diatom_session *sn)
 	show_late = diatom_core_shows_late(si.library_name);
 	diatom_audio_set_paces(false);   /* the last game's, as the next */
 	diatom_options_hold("ppsspp_frameskip", NULL);
-	diatom_port_touch_core(g_geom_follow || (si.library_name && !strcmp(si.library_name, "PICO-8 (native)")));
+	diatom_port_touch_core(si.library_name && (!strncmp(si.library_name, "PokeDaisy", 9)   /* the DS core too */
+	                                           || !strcmp(si.library_name, "PICO-8 (native)")));
 
 	/* Most cores declare their options during core open, but not all: some
 	 * wait until content is loaded, because what they offer depends on the
@@ -2344,9 +2452,7 @@ static int run_session_inner(const diatom_session *sn)
 
 	diatom_play_init(g_core, g_policy.save_dir, sn->list_only ? NULL : sn->state_exit);
 	if (!diatom_core_start(g_core, sn->rom, sn->disc)) {
-#if defined(PLATFORM_ANDROID)
 		diatom_saving_hold();   /* as at the EXIT: this process may be about to go */
-#endif
 		/* Say the firmware was found, so a launcher that reports this does not
 		 * send someone hunting for a BIOS they already have. */
 		if (sn->firmware && *sn->firmware)
@@ -2391,6 +2497,13 @@ static int run_session_inner(const diatom_session *sn)
 	 * to load is not an error, it just means the game starts normally. That
 	 * fallback is what makes resume-by-default safe across a core update. */
 	diatom_save_init(g_core, g_policy.save_dir, sn->rom);
+	if (sn->state_load && diatom_save_rtc_wants_frame(sn->state_load)) {
+		/* Unseen and unheard, and no button reaches it; the mask is set anew before the warmup. */
+		diatom_env_suppress(~0u);
+		g_audio_warmup = true;
+		core_run();
+		g_audio_warmup = false;
+	}
 	if (sn->state_load &&
 	    !(resumed = sn->older ? diatom_state_resume(g_core, sn->state_load, sn->older)
 	                          : diatom_state_load(g_core, sn->state_load)))
@@ -2451,6 +2564,7 @@ static int run_session_inner(const diatom_session *sn)
 	g_base_w      = (int)av.geometry.base_width;
 	g_base_h      = (int)av.geometry.base_height;
 	g_base_aspect = (double)av.geometry.aspect_ratio;
+	diatom_bezel_dir(sn->bezel);
 	apply_display(sn->mode, sn->filter);
 	locked_at = 0;
 
@@ -2561,6 +2675,7 @@ static int run_session_inner(const diatom_session *sn)
 	{
 		uint64_t w0 = diatom_port_now_us();
 		int w;
+		g_progress_us = w0;   /* the first call is part of the wait: over a second in arqN64 when shaders are to be made */
 		g_audio_warmup = true;
 #if defined(PLATFORM_ANDROID)
 		g_warmup_sound = false;
@@ -2609,6 +2724,10 @@ static int run_session_inner(const diatom_session *sn)
 		g_phase = PHASE_RUNNING;
 #endif
 		g_audio_warmup = false;
+		/* After the first frames, so every core is up and a resumed state is
+		 * in memory before a code reads what it replaces.
+		 * With none too: what came while idle was for no game. */
+		diatom_cheats_load(g_core, sn->cheats);
 		st4 = diatom_port_now_us();
 		printf("diatom: warmup 3 frames in %.1f ms\n", (st4 - w0) / 1000.0);
 		/* One line a game: where RUN to first frame went (2wl.12). */
@@ -2775,6 +2894,7 @@ static int run_session_inner(const diatom_session *sn)
 		 * conditions compare against the previous frame, so they have to be
 		 * evaluated once per frame, here, and not over a socket at 10Hz. */
 		diatom_cheevos_frame();
+		diatom_cheats_tick(g_core);
 
 		/* ADR-0011 locked the rect and never moved it. That is right when the
 		 * load-time geometry is the mode the game runs in and the change is an
@@ -2853,7 +2973,9 @@ static int run_session_inner(const diatom_session *sn)
 			if (fs) { fs_run++; skipped++; present_frame(false); }
 #endif
 			else {
-				fs_run = 0;
+				/* Not on a dupe: a 30 fps core's would reset the cap each time, and a high pres_est_us then
+				 * skips every new frame for good. */
+				if (g_frame_fresh) fs_run = 0;
 				present_frame(g_frame_fresh);
 #if defined(DIATOM_PORT_PACED) && defined(DIATOM_PORT_FRAMESKIP)
 				if (g_frame_fresh && diatom_port_blit_us())
@@ -2892,7 +3014,12 @@ static int run_session_inner(const diatom_session *sn)
 
 		if (diatom_proto_active()) {
 			diatom_msg m;
-			switch (diatom_proto_poll(&m, 0, true)) {
+			/* One a frame - but all that wait while the core's calls are half a second each (g_progress): a start's
+			 * dozen lines kept the launcher's notice, behind them, off the screen for 5 s. */
+			int left = g_progress >= 0 ? 64 : 1;
+
+			while (left-- > 0 && !stop && !g_pause_requested) switch (diatom_proto_poll(&m, 0, true)) {
+			case DIATOM_MSG_NONE: left = 0; break;
 			case DIATOM_MSG_STOP: stop = true; g_stop_lazy = m.lazy; g_stop_us = diatom_port_now_us(); break;
 			case DIATOM_MSG_FLUSH: diatom_proto_send(diatom_save_now() ? "FLUSHED" : "FLUSHED\tfailed=1"); break;
 			case DIATOM_MSG_QUIT: stop = true; g_quit_requested = true; break;
@@ -2936,10 +3063,13 @@ static int run_session_inner(const diatom_session *sn)
 			case DIATOM_MSG_RESET:
 				diatom_disk_close(g_core);
 				diatom_disk_settle(g_core);
+				diatom_cheats_lift(g_core);
 				g_core->reset();
+				diatom_cheats_apply(g_core);
 				/* Same reason as a state load, one step further: the game
 				 * is back at the title screen and nothing in progress
 				 * survived. */
+				forget_history();
 				diatom_cheevos_runtime_reset();
 				diatom_proto_send("RESETDONE");
 				break;
@@ -3423,6 +3553,7 @@ static int run_session_inner(const diatom_session *sn)
 		       diatom_audio_ratio_drift() * 100.0, 0.5);
 	}
 
+	diatom_cheats_farewell(g_core);
 	diatom_core_stop(g_core);
 	/* No dlclose. Ever. ADR-0006. */
 
@@ -3517,12 +3648,20 @@ static bool fault_handlers_stacked(void)
 	return sa.sa_handler != first;
 }
 
+static void bezel_none(void)
+{
+	diatom_bezel_dir(NULL);
+	diatom_bezel_pick(0, 0, (diatom_rect){ 0, 0, 0, 0 });
+}
+
 static int run_session(const diatom_session *sn)
 {
 	int rc;
 
 	g_phase = PHASE_LOADING;
+	bezel_none();
 	rc = run_session_inner(sn);
+	bezel_none();
 	g_phase = PHASE_IDLE;
 #ifdef __GLIBC__
 	/* Hand the session's freed memory - the rewind ring above all - back to
@@ -3546,8 +3685,8 @@ int main(int argc, char **argv)
 	 * and is the only thing that has made this loop miss a frame. */
 	const char *display = "stretch", *filter = "nearest";
 	const char *state_load = NULL, *older = NULL, *state_exit = NULL, *firmware = NULL, *tap = NULL;
-	const char *shots = NULL;
-	const char *preview_path = NULL, *cheevos_path = NULL;
+	const char *shots = NULL, *bezel = NULL;
+	const char *preview_path = NULL, *cheevos_path = NULL, *cheats_path = NULL;
 	const char *sock = getenv("DIATOM_SOCKET");
 	const char *cores_dir = NULL, *shader = NULL;
 	bool list_options = false;
@@ -3570,12 +3709,14 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--older-state") && i + 1 < argc) older = argv[++i];
 		else if (!strcmp(argv[i], "--state-on-exit") && i + 1 < argc) state_exit = argv[++i];
 		else if (!strcmp(argv[i], "--preview-on-exit") && i + 1 < argc) preview_path = argv[++i];
+		else if (!strcmp(argv[i], "--bezel") && i + 1 < argc) bezel = argv[++i];
 		else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots = argv[++i];
 		else if (!strcmp(argv[i], "--firmware") && i + 1 < argc) firmware = argv[++i];
 		/* ADR-0026. Present on the command line as well as the protocol so a
 		 * set can be exercised on the desktop with no launcher at all, which
 		 * is how anything here gets debugged. */
 		else if (!strcmp(argv[i], "--cheevos") && i + 1 < argc) cheevos_path = argv[++i];
+		else if (!strcmp(argv[i], "--cheats") && i + 1 < argc) cheats_path = argv[++i];
 		else if (!strcmp(argv[i], "--console") && i + 1 < argc)
 			console = (int)strtol(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--disc") && i + 1 < argc)
@@ -3750,8 +3891,10 @@ int main(int argc, char **argv)
 			g_policy.save_dir = g_run_save;
 			sn.preview    = m.preview[0]    ? m.preview    : NULL;
 			sn.exit_preview = m.exit_preview[0] ? m.exit_preview : NULL;
+			sn.bezel      = m.bezel;
 			sn.shots      = m.shots[0]      ? m.shots      : NULL;
 			sn.cheevos    = m.cheevos[0]    ? m.cheevos    : NULL;
+			sn.cheats     = m.cheats[0]     ? m.cheats     : NULL;
 			sn.console    = m.console;
 			sn.disc       = m.disc;
 			sn.dualshock  = m.dualshock;
@@ -3817,8 +3960,8 @@ int main(int argc, char **argv)
 		diatom_session sn = {
 			.core = core_path, .rom = rom_path, .shot = shot_path,
 			.state_load = state_load, .older = older, .state_exit = state_exit,
-			.preview = preview_path, .firmware = firmware, .shots = shots,
-			.cheevos = cheevos_path, .console = console, .disc = disc, .dualshock = dualshock, .analog = analog,
+			.preview = preview_path, .firmware = firmware, .shots = shots, .bezel = bezel,
+			.cheevos = cheevos_path, .cheats = cheats_path, .console = console, .disc = disc, .dualshock = dualshock, .analog = analog,
 			.limit = limit, .mode = start_mode, .filter = start_filter,
 			.list_only = list_options,
 		};
@@ -3845,6 +3988,9 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
+			/* What the port, a library or a core opened and left open must not
+			 * pile up, one more at each restart (TortOS plorpos-0spp.61). */
+			for (int fd = 3; fd < 1024; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));

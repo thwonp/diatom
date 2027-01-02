@@ -115,6 +115,9 @@ static pass     g_ovp, g_fillp;   /* overlay and solid fill, both blended */
 static int      g_fill_color;
 static unsigned g_ov_tex;
 static int      g_ov_w, g_ov_h;
+static const uint32_t *g_bezel;
+static int      g_bezel_w, g_bezel_h;
+static unsigned g_bezel_tex;   /* uploaded by the first draw that needs it */
 /* HW render (plorpos-0spp.1): a core's frame comes in through this FBO on
  * g_src, by a GLES3 blit; both loaded only when a core asks. */
 static void   *(*g_getproc)(const char *name);
@@ -361,6 +364,8 @@ void gkdgl_shutdown(void)
 	if (g_ovp.prog) p_glDeleteProgram(g_ovp.prog);
 	if (g_fillp.prog) p_glDeleteProgram(g_fillp.prog);
 	if (g_ov_tex) p_glDeleteTextures(1, &g_ov_tex);
+	if (g_bezel_tex) p_glDeleteTextures(1, &g_bezel_tex);
+	g_bezel_tex = 0;
 	memset(&g_ovp, 0, sizeof g_ovp);
 	memset(&g_fillp, 0, sizeof g_fillp);
 	g_ov_tex = 0;
@@ -427,6 +432,26 @@ fail:
 	return false;
 }
 
+/* What a HW-render core may have left set, put back to what the passes here
+ * assume: their quad, no tests, no blend, no VAO of the core's. */
+static void reset_state(void)
+{
+	if (p_glBindVertexArray) p_glBindVertexArray(0);
+	p_glDisable(GL_SCISSOR_TEST);
+	p_glDisable(GL_DEPTH_TEST);
+	p_glDisable(GL_STENCIL_TEST);
+	p_glDisable(GL_BLEND);
+	p_glDisable(GL_CULL_FACE);
+	p_glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+	p_glVertexAttribPointer(A_VERTEX, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+	p_glVertexAttribPointer(A_TEXCOORD, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
+	                        (void *)(2 * sizeof(float)));
+	p_glEnableVertexAttribArray(A_VERTEX);
+	p_glEnableVertexAttribArray(A_TEXCOORD);
+	p_glVertexAttrib4f(A_COLOR, 1, 1, 1, 1);
+	p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt)
 {
 	bool fresh = w != g_src_w || h != g_src_h || fmt != g_src_fmt;
@@ -463,6 +488,7 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 		ifmt = efmt = GL_RGBA; type = GL_UNSIGNED_BYTE;
 	}
 
+	if (g_hw_fbo) reset_state();   /* the host's own picture before a HW core's first (TortOS plorpos-0spp.72) */
 	p_glActiveTexture(GL_TEXTURE0);
 	p_glBindTexture(GL_TEXTURE_2D, g_src);
 	p_glPixelStorei(GL_UNPACK_ALIGNMENT, bpp == 2 ? 2 : 4);
@@ -478,32 +504,11 @@ void gkdgl_upload(const void *src, int w, int h, size_t pitch, diatom_pixfmt fmt
 	p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
-/* What a HW-render core may have left set, put back to what the passes here
- * assume: their quad, no tests, no blend, no VAO of the core's. */
-static void reset_state(void)
-{
-	if (p_glBindVertexArray) p_glBindVertexArray(0);
-	p_glDisable(GL_SCISSOR_TEST);
-	p_glDisable(GL_DEPTH_TEST);
-	p_glDisable(GL_STENCIL_TEST);
-	p_glDisable(GL_BLEND);
-	p_glDisable(GL_CULL_FACE);
-	p_glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-	p_glVertexAttribPointer(A_VERTEX, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
-	p_glVertexAttribPointer(A_TEXCOORD, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-	                        (void *)(2 * sizeof(float)));
-	p_glEnableVertexAttribArray(A_VERTEX);
-	p_glEnableVertexAttribArray(A_TEXCOORD);
-	p_glVertexAttrib4f(A_COLOR, 1, 1, 1, 1);
-	p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-}
-
 bool gkdgl_from_fbo(unsigned fbo, int w, int h, bool bottom_left)
 {
 	if (!p_glBlitFramebuffer) {
 		p_glBlitFramebuffer = (void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned))
 		                      g_getproc("glBlitFramebuffer");
-		p_glBindVertexArray = (void (*)(unsigned))g_getproc("glBindVertexArray");
 		if (!p_glBlitFramebuffer) { fprintf(stderr, "gkdgl: no glBlitFramebuffer\n"); return false; }
 	}
 	reset_state();
@@ -559,6 +564,7 @@ bool gkdgl_hw_up(int w, int h, bool depth, bool stencil, unsigned *fbo)
 
 	gkdgl_hw_down();
 	*fbo = 0;
+	p_glBindVertexArray = (void (*)(unsigned))g_getproc("glBindVertexArray");
 	if ((depth || stencil) && (!gen_rb || !bind_rb || !rb_storage || !fb_rb)) return false;
 	p_glGenTextures(1, &g_hw_tex);
 	p_glBindTexture(GL_TEXTURE_2D, g_hw_tex);
@@ -706,6 +712,8 @@ static void run(const pass *ps, unsigned in, bool linear,
 	p_glDrawArrays(GL_TRIANGLE_STRIP, !to_screen ? 0 : g_rot90 ? 8 : 4, 4);
 }
 
+static void bezel_draw(int sw, int sh);
+
 void gkdgl_draw(int sw, int sh, diatom_rect dst, bool none_linear)
 {
 	/* GL's window origin is bottom-left; diatom_rect's is top-left. */
@@ -720,6 +728,7 @@ void gkdgl_draw(int sw, int sh, diatom_rect dst, bool none_linear)
 	p_glClearColor(0, 0, 0, 1);
 	p_glClear(GL_COLOR_BUFFER_BIT);
 	if (!g_src_w || dst.w <= 0 || dst.h <= 0) return;
+	if (g_bezel) bezel_draw(sw, sh);
 
 	if (!g_npass) {
 		run(&g_copy, in, none_linear, gx, gy, dst.w, dst.h, true);
@@ -763,6 +772,7 @@ void gkdgl_draw_split(int sw, int sh, diatom_rect top, diatom_rect bot, bool lin
 	p_glClearColor(0, 0, 0, 1);
 	p_glClear(GL_COLOR_BUFFER_BIT);
 	if (!g_src_w) return;
+	if (g_bezel) bezel_draw(sw, sh);
 	/* The Overlays (plorpos-6ei.5): rects that overlap - the big one first,
 	 * the small one over it at 80% (constant alpha, nothing per pixel). */
 	bool over = top.x < bot.x + bot.w && bot.x < top.x + top.w
@@ -824,6 +834,26 @@ static void upload_bgra(unsigned tex, const uint8_t *bgra, int w, int h, bool fr
 	} else {
 		p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, pix);
 	}
+}
+
+void gkdgl_bezel(const uint32_t *xrgb, int w, int h)
+{
+	if (g_bezel_tex) p_glDeleteTextures(1, &g_bezel_tex);
+	g_bezel_tex = 0;
+	g_bezel = xrgb;
+	g_bezel_w = w;
+	g_bezel_h = h;
+}
+
+/* With the overlay's program, not the copy's: that one's mediump coordinates
+ * cannot be trusted to name every pixel of a 1600-wide texture. Not blended. */
+static void bezel_draw(int sw, int sh)
+{
+	if (!g_bezel_tex) {
+		p_glGenTextures(1, &g_bezel_tex);
+		upload_bgra(g_bezel_tex, (const uint8_t *)g_bezel, g_bezel_w, g_bezel_h, true);
+	}
+	run(&g_ovp, g_bezel_tex, false, 0, 0, sw, sh, true);
 }
 
 void gkdgl_overlay_set(const uint8_t *bgra, int w, int h)
