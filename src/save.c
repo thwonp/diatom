@@ -1157,12 +1157,11 @@ bool diatom_state_save(diatom_core *c, const char *path)
 }
 
 /* ============================================================================
- * DELETE THIS THE DAY LIBRETRO SYNCS ITS mGBA FORK.
+ * DELETE THE MBC2 PAIR THE DAY LIBRETRO SYNCS ITS mGBA FORK.
  * ============================================================================
  *
- * Two builds that write interchangeable states. This is the ONLY thing in
- * Diatom that knows a particular core by name and version, and it is here
- * against its own scope on purpose and temporarily.
+ * Two builds that write interchangeable states. Particular cores by version,
+ * here against Diatom's own scope on purpose; the MBC2 pair temporarily.
  *
  * WHY IT EXISTS. libretro's mGBA segfaults on every MBC2 Game Boy cartridge -
  * a regression in mgba a1b2b23, reported as mgba-emu/mgba#3859 and fixed
@@ -1184,14 +1183,16 @@ bool diatom_state_save(diatom_core *c, const char *path)
  * Battery saves are unaffected either way; .srm is raw cartridge RAM with no
  * version in it.
  *
- * WHEN TO REMOVE IT: as soon as github.com/libretro/mgba carries 543a1975 and
- * TortOS goes back to the fetched core. Then this table is not merely dead, it
- * is WRONG - it would let a genuinely foreign state through. Delete the table,
- * delete version_twins, and restore the plain strcmp above. See TortOS's
- * MGBA-MBC2.md and mk/build-mgba-bridge.sh, which are deleted at the same
- * time. */
+ * WHEN TO REMOVE IT (the MBC2 pair, not the table): as soon as
+ * github.com/libretro/mgba carries 543a1975 and TortOS goes back to the fetched
+ * core. Then the pair is not merely dead, it is WRONG - it would let a
+ * genuinely foreign state through. See TortOS's MGBA-MBC2.md and
+ * mk/build-mgba-bridge.sh, which are deleted at the same time. */
 static const struct { const char *a, *b; } STATE_TWINS[] = {
 	{ "0.11.0", "0.11-219-e31759b" },   /* the MBC2 bridge, and what it patches */
+	/* PPSSPP, whose states are never tried unproven (CORE_NEVER): 2.0.1's were loaded and played in 2.0.2 (TortOS
+	 * plorpos-0spp.77). The next version needs its own test before it joins. */
+	{ "v2.0.1", "v2.0.2" },
 };
 
 static bool version_twins(const char *have, const char *want)
