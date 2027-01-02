@@ -46,6 +46,7 @@
 #include "android_audio.h"
 #include "android_host.h"
 #include "diatom_port.h"
+#include "finger.h"
 #include "gkd_gl.h"
 #include "pd_diatom.h"
 #include "pd_shm.h"
@@ -482,6 +483,10 @@ bool diatom_port_shader_set(const diatom_shader_pass *p, int n, bool final_linea
 {
 	return gkdgl_set_chain(p, n, final_linear, err, cap);
 }
+
+/* Sized by the caps, which it was made for: after a new window g_sw and g_sh are
+ * ahead of them until main.c takes the resize, and a SETBEZEL may come between. */
+void diatom_port_bezel(const uint32_t *xrgb) { gkdgl_bezel(xrgb, g_caps->surface_w, g_caps->surface_h); }
 
 void diatom_port_overlay(const uint8_t *bgra, int w, int h, unsigned ms)
 {
@@ -1014,8 +1019,10 @@ static char              g_shm_path[512];
 static struct pd_input  *g_page;
 static uint32_t          g_buttons;
 static int16_t           g_ax[4];          /* lx ly rx ry */
-static bool              g_touch, g_touch_core, g_ds_bottom, g_stylus;
+static bool              g_touch, g_touch_core, g_stylus;
 static float             g_tx, g_ty;       /* the finger, surface px */
+static bool              g_ds;             /* a DS picture that is no split, and its bottom screen */
+static diatom_rect       g_ds_bot, g_ds_cover;
 
 #define STICK_ON 16384                         /* half travel, as on the other ports */
 
@@ -1158,42 +1165,34 @@ bool diatom_port_sticks(int16_t *lx, int16_t *ly, int16_t *rx, int16_t *ry)
 }
 
 bool diatom_port_finger(void) { return g_touch; }
-/* PokeDaisy's cores, the DS one too, read the finger over their whole picture. */
-static bool g_pokedaisy;
+static bool g_pokedaisy;   /* one of its cores, the DS one too */
 void diatom_port_core_name(const char *name) { g_pokedaisy = name && !strncmp(name, "PokeDaisy", 9); }
-void diatom_port_touch_core(bool on) { g_touch_core = on || g_pokedaisy; }
+void diatom_port_touch_core(bool on) { g_touch_core = on; }
 
-/* They are second copies of arqGBA and DSperate, whose recompilers each take
+/* PokeDaisy's are second copies of arqGBA and DSperate, whose recompilers each take
  * the process's fault handler: PokeDaisy DS and then DSperate passed a fault
  * back and forth for ever. The next game gets a new process, as after a GPU core. */
 bool diatom_android_fresh_after(void) { return g_pokedaisy; }
-void diatom_android_ds_bottom(bool on) { g_ds_bottom = on; }
 
-/* The finger over the DS's bottom screen, else the cross; over the whole
- * picture for a core that wants that (PokeDaisy). */
+void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
+{
+	g_ds = ds;
+	g_ds_bot = bottom;
+	g_ds_cover = cover;
+}
+
+/* The finger over the DS's bottom screen, else the cross of a split; over the
+ * whole picture for a core that wants that (PokeDaisy, native PICO-8). */
 bool diatom_port_pointer(int16_t *x, int16_t *y)
 {
-	const diatom_rect b = g_split_bot, t = g_split_top, d = g_last_dst;
-	float px = g_touch ? g_tx : g_cx, py = g_touch ? g_ty : g_cy;
+	const diatom_rect none = { 0, 0, 0, 0 }, t = g_split_top, b = g_split_bot;
+	const finger f = { .down = true, .px = g_touch ? g_tx : g_cx, .py = g_touch ? g_ty : g_cy };
 
-	if (!g_split) {
-		if (!(g_touch_core || g_ds_bottom) || !g_touch || d.w <= 0 || d.h <= 0) return false;
-		px = (px - d.x) / d.w;
-		py = (py - d.y) / d.h;
-		if (px < 0 || px > 1 || py < 0 || py > 1) return false;
-		*x = (int16_t)((px * 2 - 1) * 0x7fff);
-		*y = (int16_t)((g_ds_bottom ? py : py * 2 - 1) * 0x7fff);
-		return true;
-	}
-	if (px < 0 || b.w <= 0 || b.h <= 0) return false;
 	/* The small screen drawn over the big one's corner is not the big one. */
-	if (g_touch && t.w < b.w && px >= t.x && px < t.x + t.w && py >= t.y && py < t.y + t.h) return false;
-	px = (px - b.x) / b.w;
-	py = (py - b.y) / b.h;
-	if (px < 0 || px > 1 || py < 0 || py > 1) return false;
-	*x = (int16_t)((px * 2 - 1) * 0x7fff);
-	*y = (int16_t)(py * 0x7fff);
-	return g_touch || g_stylus;
+	if (g_split) return finger_over(&f, b, true, g_touch && t.w < b.w ? t : none, x, y) && (g_touch || g_stylus);
+	if (!g_touch) return false;
+	if (g_ds) return finger_over(&f, g_ds_bot, true, g_ds_cover, x, y);
+	return g_touch_core && finger_over(&f, g_last_dst, false, none, x, y);
 }
 
 /* ---------- the app's side (pd_diatom.h) ---------------------------------- */

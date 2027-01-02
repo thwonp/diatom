@@ -12,5 +12,4 @@ bool diatom_android_take_background(void) { return there("APP_BACKGROUND") && un
 void diatom_android_wake_fd(int fd)       { (void)fd; }
 bool diatom_android_take_resize(void)     { return false; }
 bool diatom_android_hw_black(int w, int h) { (void)w; (void)h; return false; }
-void diatom_android_ds_bottom(bool on)    { (void)on; }
 bool diatom_android_fresh_after(void)     { return false; }

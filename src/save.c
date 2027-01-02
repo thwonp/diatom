@@ -209,7 +209,7 @@ void diatom_saving_release(void) { saving_off(&g_saving); }
 /* What did not reach the card, for the launcher to tell the player: "state" or "save", "full" or "error", its path
  * (ADR-0016, TortOS plorpos-0spp.67). A file and not a line on the socket: an exit's state fails after the EXIT, and
  * after a game on the GPU the socket is closed by then. The launcher takes it away once it is said. */
-#ifndef NOTSAVED_FILE
+#if !defined(NOTSAVED_FILE) && !defined(PLATFORM_ANDROID)   /* there: in TMPDIR, an app has no /tmp */
 #define NOTSAVED_FILE "/tmp/diatom.notsaved"
 #endif
 static atomic_bool g_card_full;    /* the last write that failed: for want of room */
@@ -217,7 +217,15 @@ static atomic_bool g_save_told[2]; /* the .srm, the .rtc: each said once, until 
 
 static void notsaved(const char *what, const char *path)
 {
+#if defined(PLATFORM_ANDROID)
+	char p[1024];
+	FILE *f;
+
+	snprintf(p, sizeof p, "%s/diatom.notsaved", getenv("TMPDIR") ? getenv("TMPDIR") : ".");
+	f = fopen(p, "ae");
+#else
 	FILE *f = fopen(NOTSAVED_FILE, "ae");   /* a line more: an exit can lose the save and the state */
+#endif
 
 	if (!f) return;
 	fprintf(f, "%s %s %s\n", what, g_card_full ? "full" : "error", path);

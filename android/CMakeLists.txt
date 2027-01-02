@@ -17,7 +17,7 @@ set(VENDOR ${RC}
   ${D}/vendor/rcheevos/src/rc_version.c ${D}/vendor/rcheevos/src/rhash/md5.c
   ${D}/vendor/lz4/lz4.c ${D}/vendor/stb/stb_image_write.c)
 set(OWN)
-foreach(f main cheevos core env scale audio save proto options zip rewind hotkeys stylus dpadstick shot)
+foreach(f main cheats pokes cheevos core env scale audio save proto options zip rewind hotkeys stylus dpadstick shot bezel)
   list(APPEND OWN ${D}/src/${f}.c)
 endforeach()
 list(APPEND OWN ${D}/port/android.c ${D}/port/android_audio.c ${D}/port/gkd_gl.c)
