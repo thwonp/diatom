@@ -262,3 +262,22 @@ bool diatom_ds_rects(diatom_scale_mode mode, int src_w, int src_h,
 	}
 	return true;
 }
+
+diatom_rect diatom_ds_box(diatom_scale_mode mode, int src_w, int src_h,
+                          int surf_w, int surf_h, diatom_fill fill,
+                          bool split, diatom_rect dst)
+{
+	diatom_rect a, b;
+	int x, y, r, d;
+
+	if (mode == DIATOM_SCALE_DS_TOP_FOCUS || mode == DIATOM_SCALE_DS_BOTTOM_FOCUS)
+		diatom_ds_focus_rects(surf_w, surf_h, mode == DIATOM_SCALE_DS_TOP_FOCUS, &a, &b);
+	else if ((mode != DIATOM_SCALE_DS_TOP_OVERLAY && mode != DIATOM_SCALE_DS_BOTTOM_OVERLAY && !split)
+	         || !diatom_ds_rects(mode, src_w, src_h, surf_w, surf_h, fill, &a, &b))
+		return dst;
+	x = a.x < b.x ? a.x : b.x;
+	y = a.y < b.y ? a.y : b.y;
+	r = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
+	d = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
+	return (diatom_rect){ x, y, r - x, d - y };
+}

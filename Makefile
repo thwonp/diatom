@@ -722,6 +722,7 @@ $(BUILD)/pokes-test: test/pokes_test.c src/pokes.c src/pokes.h
 
 # Bezels: the files refused, the one picked per mode, and what is drawn (ADR-0055).
 check-bezel: $(BIN) $(STUB)
+	@cc -shared -fPIC -O1 $$(sdl2-config --cflags) -o $(BUILD)/glass.so test/glass.c
 	@python3 test/bezel.py
 .PHONY: check-bezel
 

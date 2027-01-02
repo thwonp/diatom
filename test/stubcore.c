@@ -66,6 +66,8 @@
  * STUBCORE_MAP=1 too, those 16 bytes are declared as a memory map: the last 8
  * first, then the first 8.
  *
+ * STUBCORE_DS=1 draws a DS's frame, 256x384, that neither moves nor changes its size; =dupe: no new one after 30.
+ *
  * STUBCORE_ASPECT=1.1111 is the shape it asks for, in place of 4:3.
  *
  * It also exposes a small, entirely predictable block of system RAM, so the
@@ -356,6 +358,7 @@ bool retro_load_game(const struct retro_game_info *game)
 	/* Content is optional here; one named refuse* is refused. */
 	if (game && game->path && strstr(game->path, "/refuse")) return false;
 	crash_configure();
+	if (getenv("STUBCORE_DS")) cur_h = 384;
 	/* A new game starts at frame zero. The core is resident across games
 	 * (ADR-0006), so without this the counter carries over and every fixture
 	 * built on it - the geometry toggle, the crash frame, sysram - means
@@ -522,6 +525,7 @@ static bool progress_step(void)
 void retro_run(void)
 {
 	int x, y, xs;
+	const char *ds;
 	int16_t audio[AUDIO_MAX_FRAMES * 2];
 	size_t n, i;
 	int16_t held;
@@ -600,7 +604,7 @@ void retro_run(void)
 	 * when a game opens a menu. This is the path 3 of 6 measured cores take and
 	 * the one most likely to be broken by an implementation that computes the
 	 * destination rect once at load. */
-	if (frame && frame % 300 == 0) {
+	if (frame && frame % 300 == 0 && !getenv("STUBCORE_DS")) {
 		struct retro_game_geometry g;
 		cur_w = (cur_w == BASE_W) ? WIDE_W : BASE_W;
 		memset(&g, 0, sizeof g);
@@ -620,6 +624,7 @@ void retro_run(void)
 	 * modes renders correctly and demonstrates nothing, because the box really
 	 * is half as wide in hires. Scaling x by this factor is what makes the
 	 * comparison honest. */
+	ds = getenv("STUBCORE_DS");
 	xs = cur_w / BASE_W;                 /* 1 at base, 2 at hires */
 
 	if (box_x < 0) box_x = 0;
@@ -629,7 +634,7 @@ void retro_run(void)
 
 	for (y = 0; y < cur_h; y++) {
 		for (x = 0; x < cur_w; x++) {
-			int v = ((x / xs + frame) / 16 + (y / 16)) & 1;
+			int v = ((x / xs + (ds ? 0 : frame)) / 16 + (y / 16)) & 1;
 			fb[y * cur_w + x] = v ? rgb565(24, 24, 32) : rgb565(48, 52, 64);
 		}
 	}
@@ -654,7 +659,7 @@ void retro_run(void)
 		for (x = box_x * xs; x < (box_x + 32) * xs && x < cur_w; x++)
 			fb[y * cur_w + x] = rgb565(220, 90, 40);
 
-	video_cb(fb, (unsigned)cur_w, (unsigned)cur_h, (size_t)cur_w * sizeof(uint16_t));
+	video_cb(ds && !strcmp(ds, "dupe") && frame > 30 ? NULL : fb, (unsigned)cur_w, (unsigned)cur_h, (size_t)cur_w * sizeof(uint16_t));
 
 	for (i = 0; i < n; i++) {
 		int16_t s = (int16_t)(sin(phase) * 2200.0);

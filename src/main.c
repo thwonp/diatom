@@ -818,6 +818,9 @@ static void blit_screen(uint8_t *canvas, size_t cpitch, diatom_rect r,
 static void *g_canvas;
 static size_t g_canvas_cap;
 static diatom_scale_mode g_canvas_mode;
+/* What of the panel the frame has: g_dst, but with a bezel up only the box round a
+ * DS layout's screens, as the canvas's own black would cover the bars (ADR-0055). */
+static diatom_rect g_box;
 /* The DS's one-screen and Overlay layouts: the big screen at 4:3, filling the
  * panel, or at a whole multiple (fill=, TortOS plorpos-6ei.12, .17). Kept
  * across games, as the mode. */
@@ -920,7 +923,7 @@ static void present_frame(bool fresh)
 	if (!g_frame_w && g_progress >= 0) {
 		static const uint32_t black[16 * 16];
 
-		diatom_port_present(black, 16, 16, (size_t)16 * bpp, g_policy.pixfmt, g_dst, g_filter);
+		diatom_port_present(black, 16, 16, (size_t)16 * bpp, g_policy.pixfmt, g_box, g_filter);
 		return;
 	}
 	if (g_frame_h == g_frame_w * 3 / 2
@@ -945,9 +948,16 @@ static void present_frame(bool fresh)
 			if (is_overlay(m)) compose_overlay(m == DIATOM_SCALE_DS_TOP_OVERLAY, bpp);
 			else               compose_focus(m == DIATOM_SCALE_DS_TOP_FOCUS, bpp);
 		}
-		if (g_canvas && g_canvas_mode == m)
-			diatom_port_present(fresh ? g_canvas : NULL, g_caps.surface_w, g_caps.surface_h,
-			                    (size_t)g_caps.surface_w * bpp, g_policy.pixfmt, g_dst, g_filter);
+		if (g_canvas && g_canvas_mode == m) {
+			static diatom_rect shown;
+			const size_t pitch = (size_t)g_caps.surface_w * bpp;
+
+			/* Another part of it is another picture to the port, a dupe or not. */
+			if (memcmp(&shown, &g_box, sizeof shown)) fresh = true;
+			shown = g_box;
+			src = (uint8_t *)g_canvas + (size_t)g_box.y * pitch + (size_t)g_box.x * bpp;
+			diatom_port_present(fresh ? src : NULL, g_box.w, g_box.h, pitch, g_policy.pixfmt, g_box, g_filter);
+		}
 		return;
 	}
 	if ((m == DIATOM_SCALE_DS_TOP || m == DIATOM_SCALE_DS_BOTTOM)
@@ -978,8 +988,6 @@ static void apply_display(int mode, diatom_filter filter)
 	    && (diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP
 	        || diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM))
 		g_dst = diatom_ds_big_rect(g_caps.surface_w, g_caps.surface_h, g_ds_fill);
-	diatom_bezel_pick(g_caps.surface_w, g_caps.surface_h,
-	                  ds_stacked() ? (diatom_rect){ 0, 0, 0, 0 } : g_dst);
 	/* Stylus Mode follows the bottom screen being the one shown alone. */
 	sty_screen((diatom_modes[mode].mode == DIATOM_SCALE_DS_BOTTOM
 	            || diatom_modes[mode].mode == DIATOM_SCALE_DS_TOP_FOCUS
@@ -1002,6 +1010,13 @@ static void apply_display(int mode, diatom_filter filter)
 		diatom_rect z = { 0, 0, 0, 0 };
 		diatom_port_split(false, z, z);
 	}
+	g_box = g_dst;
+	if (split && g_caps.split_panels)
+		g_box = (diatom_rect){ 0, 0, g_caps.surface_w, g_caps.surface_h };
+	else if (ds_stacked())
+		g_box = diatom_ds_box(m, g_base_w, g_base_h, g_caps.surface_w, g_caps.surface_h, g_ds_fill,
+		                      g_caps.split, g_dst);
+	if (!diatom_bezel_pick(g_caps.surface_w, g_caps.surface_h, g_box)) g_box = g_dst;
 	/* Where a finger finds the bottom screen when no split says it. */
 	if (ds_stacked() && !split) {
 		if (m == DIATOM_SCALE_DS_BOTTOM) touch = g_dst;

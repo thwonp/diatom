@@ -673,6 +673,9 @@ bool diatom_port_init(diatom_port_caps *out)
 	out->audio_buffer_frames = g_audio ? AUDIO_BUFFER_FRAMES : 0;
 	out->present_blocks     = false;
 	out->split              = true;
+#if defined(DIATOM_PORT_RGDS)
+	out->split_panels       = true;
+#endif
 #if defined(DIATOM_PORT_ROTATE)
 	out->mic                = true;
 	/* Opened above only to find out whether there is sound at all - the caps
