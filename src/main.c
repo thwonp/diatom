@@ -1214,7 +1214,7 @@ static bool load_state(const char *path)
 
 	g_ff_toggled = false;   /* off on a load (plorpos-73b) */
 	diatom_cheats_lift(g_core);
-	ok = diatom_state_load(g_core, path);
+	ok = diatom_state_load_live(g_core, path);
 	diatom_cheats_apply(g_core);
 	if (!ok) return false;
 	forget_history();
@@ -3386,30 +3386,12 @@ static long self_anon_kb(void)
 	return kb;
 }
 #endif
-/* A fresh process before the next game: the anon rule above (some ports), two
- * cores' fault handlers stacked (fault_handlers_stacked, below), and
+/* A fresh process before the next game: the anon rule above (some ports), and
  * on every port after a game that held a hardware context - Flycastrophe, run
  * twice in one process, drew nothing the second time (no frame reached
  * diatom), and such a core leaves its GL threads and pools behind besides;
  * RetroArch reloads the core there too (TortOS plorpos-0spp.1.4). */
 static bool g_recycle;
-
-/* True once two different cores have put a SIGSEGV handler over ours: DSperate
- * and PokeDaisy DS, two copies of one engine (TortOS plorpos-76yg). Each
- * installs its handler once and passes on faults that are not its own, so when
- * the first of the pair plays again its faults go through the second's handler
- * first - which reads that core's last console, freed at unload. The second
- * itself still played with its own handler on top, so a fresh process after it
- * is soon enough, and a player who stays with one of them never pays for it. */
-static bool fault_handlers_stacked(void)
-{
-	static void (*first)(int);
-	struct sigaction sa;
-
-	if (sigaction(SIGSEGV, NULL, &sa) != 0 || sa.sa_handler == on_crash) return false;
-	if (!first) first = sa.sa_handler;
-	return sa.sa_handler != first;
-}
 
 static void bezel_none(void)
 {
@@ -3688,10 +3670,6 @@ int main(int argc, char **argv)
 				fprintf(stderr, "diatom: recycle after a game with a hardware context\n");
 				g_recycle = true;
 			}
-			if (fault_handlers_stacked()) {
-				fprintf(stderr, "diatom: recycle, two cores' fault handlers are stacked\n");
-				g_recycle = true;
-			}
 #ifdef DIATOM_RECYCLE_ANON_KB
 			{
 				long kb = self_anon_kb();
@@ -3743,6 +3721,9 @@ int main(int argc, char **argv)
 
 		if (n > 0) {
 			exe[n] = '\0';
+			/* What the port, a library or a core opened and left open must not
+			 * pile up, one more at each restart (TortOS plorpos-0spp.61). */
+			for (int fd = 3; fd < 1024; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
 			execv(exe, argv);
 		}
 		fprintf(stderr, "diatom: recycle exec failed: %s\n", strerror(errno));

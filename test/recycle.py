@@ -50,6 +50,11 @@ def until(c, word, limit=20):
     return False
 
 
+def left_open():
+    d = f"/proc/{p.pid}/fd"
+    return sum(os.readlink(f"{d}/{n}") == "/dev/full" for n in os.listdir(d))
+
+
 def closed(c):
     c.setblocking(False)
     try:
@@ -87,6 +92,7 @@ try:
     ck(closed(c), "  once it is free the old connection is closed")
     c = connect()
     ck(until(c, b"READY") and p.poll() is None and not held(), "  and the same process is ready again")
+    ck(left_open() == 1, f"  after three restarts, a file left open is open once ({left_open()})")
     state = os.path.join(tmp.name, "slow-term.state")
     ck(play(c, state), "a game ends")
     time.sleep(0.7)                       # the socket is gone, the write is not over

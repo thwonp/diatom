@@ -2906,14 +2906,22 @@ static int rescale(int index, int from, int to)
 	return (index * (to - 1) + (from - 1) / 2) / (from - 1);
 }
 
-/* A level-key press, for dropping the ones queued while the launcher drove. */
-static int not_level_press(void *u, SDL_Event *e)
+/* Everything the pad said while the launcher had the screen is thrown away,
+ * and the joystick opened again. Nothing read its queue meanwhile, and the
+ * launcher grabs the pad under a port's or a video's menu, so SDL could hand
+ * on a MENU press whose release it would never see: a hold, and the switcher
+ * over the game just picked (plorpos-npx5). Reopening forgets what SDL
+ * thinks is down; a level key pressed on the shelf goes with the rest. */
+static void pad_forget(void)
 {
-	int b = e->jbutton.button;
-
-	(void)u;
-	if (e->type != SDL_JOYBUTTONDOWN) return 1;
-	return !(b == JOY_VOL_UP || b == JOY_VOL_DN);
+	if (g_joy) {
+		SDL_JoystickClose(g_joy);
+		g_joy = SDL_JoystickOpen(0);
+	}
+	SDL_PumpEvents();
+	SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYBUTTONUP);
+	g_buttons = g_stick_bits = 0;
+	memset(g_raw_stick, 0, sizeof g_raw_stick);
 }
 
 void diatom_port_level_invalidate(void)
@@ -2924,6 +2932,7 @@ void diatom_port_level_invalidate(void)
 	 * while the launcher was driving is invisible here, so the remembered
 	 * state is a memory of a world this process was not watching. */
 	g_jack_was = -1;
+	pad_forget();
 	g_menu_sent = g_menu_pulse = g_switcher = false;
 	/* A Menu still held across the handover - the hold that opened the
 	 * switcher, say - is spent: its release is not a tap (plorpos-gl5.3). */
@@ -2935,13 +2944,6 @@ void diatom_port_level_invalidate(void)
 	 * first Menu after every Continue did nothing (plorpos-7ny.32). */
 	set_bit(DIATOM_BTN_MENU, false);
 
-	/* And the level keys pressed meanwhile - on the shelf, in the launcher's
-	 * menu. Nothing pumped SDL's queue then, so they are all still in it, and
-	 * the first poll acted on each: a Vol+ on the shelf came back as a volume
-	 * step and a bar at the next game's start (seen 2026-09-29). Only those
-	 * presses go; the pad's releases stay, or a button would be left held. */
-	SDL_PumpEvents();
-	SDL_FilterEvents(not_level_press, NULL);
 	/* And no hold repeats on from before: one held into the menu would
 	 * step on after Continue; a new press starts a new hold. */
 	g_level_next_us[0] = g_level_next_us[1] = 0;
