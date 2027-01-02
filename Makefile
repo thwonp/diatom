@@ -297,7 +297,7 @@ SAN_AU := $(shell echo 'int main(void){return 0;}' | cc -x c -fsanitize=address,
 SAN_T  := $(shell echo 'int main(void){return 0;}' | cc -x c -fsanitize=thread -o /dev/null - 2>/dev/null && echo -fsanitize=thread)
 $(if $(findstring check,$(MAKECMDGOALS)),$(if $(and $(SAN_AU),$(SAN_T)),,$(info note: host lacks sanitizer runtime(s); tests that use them run unsanitized)))
 
-.PHONY: all clean check check-seam check-proto check-port check-register check-register-diff \
+.PHONY: all clean check check-all check-seam check-proto check-port check-register check-register-diff \
         check-corefacts check-cheevos stub run-stub tools probes hooks
 
 all: $(BIN)
@@ -433,7 +433,12 @@ $(BUILD)/%.o: %.c
 # fails when it is broken. check-seam has held since day one for exactly that
 # reason; the register drifted 418 -> 992 lines in three days because nothing
 # ever complained.
-check: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-cheats check-bezel check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2 check-padfold check-savefail check-outgate check-jacktop check-gkdvol
+#
+# In a /tmp of their own, per worktree (tools/private-tmp.sh).
+check:
+	@sh tools/private-tmp.sh $(MAKE) --no-print-directory check-all
+
+check-all: check-seam check-register check-corefacts check-rates check-cheevos check-proto check-port check-stateplane check-cheats check-bezel check-rewind check-stylus check-finger check-dpadstick check-dslayout check-replace check-pacedebt check-audiopace check-lateframes check-recycle check-options check-statecompat check-rtc check-mbc2 check-padfold check-savefail check-outgate check-jacktop check-gkdvol
 
 # Does a RetroAchievements address reach the byte it names? Offline, needs no
 # core and no ROM, and links only cheevos.c plus the vendored runtime - so it
