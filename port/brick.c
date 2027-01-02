@@ -36,6 +36,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/input.h>
@@ -101,6 +102,7 @@ static bool             g_flip_running;
 static bool             g_presented;
 
 static SDL_AudioDeviceID g_audio;
+static void audio_rest(void);
 static SDL_Joystick     *g_joy;
 static bool              g_quit;
 static uint32_t          g_buttons;
@@ -1135,6 +1137,7 @@ void diatom_port_present_stop(diatom_park park_mode)
 	struct fb_var_screeninfo v;
 	bool was_presenting;
 
+	audio_rest();
 	if (!g_fb) return;
 	/* The run is over, and the launcher draws its shelf into these pages
 	 * next. A game that then starts at the rect the last one had saw no
@@ -1511,6 +1514,7 @@ static void scan_release(void)
  * shared path. Its "default" is a USB DAC when there is one, and a DAC is not
  * played to before the launcher has set its level (outgate.h, plorpos-lxzb.48). */
 #define CODEC_PCM "Playback"
+static bool on_codec(const char *name) { return !name || !*name || !strcmp(name, CODEC_PCM); }
 
 static bool audio_open(const char *name)
 {
@@ -1553,7 +1557,109 @@ static bool audio_open(const char *name)
 	return true;
 }
 
-bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
+/* THE CODEC IS LET GO WHILE NOTHING PLAYS. An open stream keeps the speaker's
+ * amplifier on, and it hisses at any volume above 0 (TortOS plorpos-duyr). The
+ * kernel turns it off by itself once the last stream is closed, its
+ * pmdown_time later (the launcher sets that).
+ *
+ * Closed by a thread REST_MS after a pause or the end of a game, so neither
+ * waits for it and a quick trip through the menu keeps the stream. Opening
+ * takes about 150 ms, so the thread does that too: asked for when a game
+ * starts to load, it is open by the first frame; after a resume the sound
+ * comes in that much behind the picture. The codec only: a headset or a DAC
+ * costs a stream setup, and the amplifier is not theirs. */
+#define REST_MS 1500
+static pthread_t       g_rest_thread;
+static bool            g_rest_running, g_rest_stop;
+static pthread_mutex_t g_rest_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_rest_cv = PTHREAD_COND_INITIALIZER;
+static bool            g_resting;     /* no game is making sound */
+static unsigned        g_rest_seq;    /* a new rest starts the wait again */
+static atomic_bool     g_released;    /* let go here; true until it plays again */
+static atomic_bool     g_missed;      /* sound came while it was being opened */
+
+static void *rest_worker(void *arg)
+{
+	pthread_mutex_lock(&g_rest_mx);
+	while (!g_rest_stop) {
+		struct timespec t;
+		SDL_AudioDeviceID dev;
+		unsigned seq = g_rest_seq;
+
+		if (!g_resting && g_released) {
+			uint64_t t0 = diatom_port_now_us();
+			char msg[64];
+
+			if (audio_open(NULL)) {
+				/* The game gets it once it plays: written to before that,
+				 * the queue fills and the host waits on it. Then the
+				 * host's silent lead-in (diatom_audio_prime), if that came
+				 * too early; not on top of it. */
+				static const int16_t hush[AUDIO_BUFFER_FRAMES / 4 * 2];
+				struct timespec ms2 = { 0, 2000000L };
+				int i;
+
+				SDL_QueueAudio(g_audio, hush, sizeof hush);
+				for (i = 0; i < 200 && SDL_GetQueuedAudioSize(g_audio); i++) nanosleep(&ms2, NULL);
+				if (g_missed) SDL_QueueAudio(g_audio, hush, sizeof hush);
+				g_released = false;
+				snprintf(msg, sizeof msg, "audio: the codec taken again (%llu us)",
+				         (unsigned long long)(diatom_port_now_us() - t0));
+				diatom_port_log(DIATOM_LOG_INFO, msg);
+				continue;
+			}
+			diatom_port_log(DIATOM_LOG_WARN, "audio: the codec would not open again");
+		}
+		if (!g_resting || !g_audio || !on_codec(g_audio_dev)) {
+			pthread_cond_wait(&g_rest_cv, &g_rest_mx);
+			continue;
+		}
+		clock_gettime(CLOCK_REALTIME, &t);
+		t.tv_sec  += REST_MS / 1000;
+		t.tv_nsec += REST_MS % 1000 * 1000000L;
+		if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
+		if (pthread_cond_timedwait(&g_rest_cv, &g_rest_mx, &t) != ETIMEDOUT) continue;
+		if (g_rest_stop || seq != g_rest_seq || !g_resting || !g_audio || !on_codec(g_audio_dev)) continue;
+		dev = g_audio;
+		g_audio = 0;
+		SDL_CloseAudioDevice(dev);
+		g_released = true;
+		diatom_port_log(DIATOM_LOG_INFO, "audio: the codec let go");
+	}
+	pthread_mutex_unlock(&g_rest_mx);
+	return arg;
+}
+
+static void audio_rest(void)
+{
+	pthread_mutex_lock(&g_rest_mx);
+	g_resting = true;
+	g_rest_seq++;
+	pthread_cond_signal(&g_rest_cv);
+	pthread_mutex_unlock(&g_rest_mx);
+}
+
+/* A game makes sound, or is about to. Never waits: false while the thread has
+ * the device in hand, and the next sound asks again. */
+static bool audio_wake(void)
+{
+	if (!g_resting) return true;
+	if (pthread_mutex_trylock(&g_rest_mx) != 0) return false;
+	/* The level read and the jack looked at now: while the amplifier powers up
+	 * the kernel holds the mixer for 80 ms and more, and both are due in the
+	 * first frames. */
+	if (g_released) {
+		gain_ensure();
+		gain_jack_poll();
+	}
+	g_resting = false;
+	g_missed = false;
+	pthread_cond_signal(&g_rest_cv);
+	pthread_mutex_unlock(&g_rest_mx);
+	return true;
+}
+
+static bool audio_switch(const char *name, char *actual, size_t cap)
 {
 	const char *want = name ? name : "";
 	bool ok;
@@ -1567,6 +1673,12 @@ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
 		diatom_port_audio_get(actual, cap);
 		return true;
 	}
+	if (g_released && on_codec(want)) {   /* opened by the next game */
+		snprintf(g_audio_dev, sizeof g_audio_dev, "%s", want);
+		diatom_port_audio_get(actual, cap);
+		return true;
+	}
+	g_released = false;
 
 	ok = audio_open(name);
 
@@ -1583,6 +1695,23 @@ bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
 		snprintf(g_audio_dev, sizeof g_audio_dev, "%s", name ? name : "");
 	}
 	diatom_port_audio_get(actual, cap);
+	return ok;
+}
+
+bool diatom_port_audio_set(const char *name, char *actual, size_t cap)
+{
+	bool ok;
+
+	/* The launcher names the output again as each game starts, with the
+	 * thread still opening it: not worth a wait in the game's first frames. */
+	if (g_released && !strcmp(name ? name : "", g_audio_dev)) {
+		diatom_port_audio_get(actual, cap);
+		return true;
+	}
+	pthread_mutex_lock(&g_rest_mx);
+	ok = audio_switch(name, actual, cap);
+	pthread_cond_signal(&g_rest_cv);   /* back on the codec with no game: it rests too */
+	pthread_mutex_unlock(&g_rest_mx);
 	return ok;
 }
 
@@ -1697,6 +1826,8 @@ bool diatom_port_init(diatom_port_caps *out)
 	if (!audio_open(NULL))
 		fprintf(stderr, "audio unavailable (%s); continuing without sound\n",
 		        SDL_GetError());
+	g_rest_running = pthread_create(&g_rest_thread, NULL, rest_worker, NULL) == 0;
+	if (g_rest_running) audio_rest();
 
 	/* The Brick's buttons arrive as one joystick (kernel name "TRIMUI
 	 * Player1"; the firmware's SDL reports it as "Xbox 360 Controller").
@@ -1786,6 +1917,13 @@ void diatom_port_shutdown(void)
 	if (g_fb)         munmap(g_fb, g_fb_size);
 	if (g_fb_fd >= 0) close(g_fb_fd);
 	if (g_joy)        SDL_JoystickClose(g_joy);
+	if (g_rest_running) {
+		pthread_mutex_lock(&g_rest_mx);
+		g_rest_stop = true;
+		pthread_cond_signal(&g_rest_cv);
+		pthread_mutex_unlock(&g_rest_mx);
+		pthread_join(g_rest_thread, NULL);
+	}
 	if (g_audio)      SDL_CloseAudioDevice(g_audio);
 	scan_release();   /* SDL_Quit joins that thread */
 	SDL_Quit();
@@ -2497,13 +2635,15 @@ size_t diatom_port_audio_write(const int16_t *frames, size_t n)
 	 * Only when a name was asked for. If the DEFAULT device dies there is
 	 * nowhere better to go, and retrying it every frame would be a reopen
 	 * storm in place of silence. */
-	if (g_audio && g_audio_dev[0] &&
+	if (frames && n && !audio_wake()) return 0;
+	if (g_audio && !g_released && g_audio_dev[0] &&
 	    SDL_GetAudioDeviceStatus(g_audio) == SDL_AUDIO_STOPPED) {
 		diatom_port_log(DIATOM_LOG_WARN,
 		                "audio: the sink went away; falling back to the default");
 		g_audio_dev[0] = '\0';
 		audio_open(NULL);
 	}
+	if (g_released) { g_missed = true; return 0; }
 	if (!g_audio || !frames || !n) return 0;
 	queued = diatom_port_audio_queued();
 	room   = queued >= (size_t)AUDIO_BUFFER_FRAMES
@@ -2517,7 +2657,7 @@ size_t diatom_port_audio_write(const int16_t *frames, size_t n)
 
 size_t diatom_port_audio_queued(void)
 {
-	if (!g_audio) return 0;
+	if (!g_audio || g_released) return 0;
 	return SDL_GetQueuedAudioSize(g_audio) / AUDIO_FRAME_BYTES;
 }
 
@@ -3056,7 +3196,11 @@ bool diatom_port_level_set(diatom_level_kind kind, int index, int count)
 	switch (kind) {
 	case DIATOM_LEVEL_VOLUME:
 		if (g_mixer_fd < 0) return false;
-		g_level = rescale(index, count, GAIN_LEVELS + 1);
+		index = rescale(index, count, GAIN_LEVELS + 1);
+		/* The launcher states it again as a game starts or resumes. Nothing to
+		 * write then, and the write would wait for the amplifier (audio_wake). */
+		if (g_released && !g_resting && index == g_level) return true;
+		g_level = index;
 		gain_apply();
 		return true;
 	case DIATOM_LEVEL_BRIGHTNESS:
@@ -3304,9 +3448,6 @@ static void ts_forget(void)
 }
 
 bool diatom_port_finger(void) { return g_fin.down; }
-/* Not in a DS game (TortOS gesture_read), a pinch is the launcher's: the first
- * finger waits for a second. */
-void diatom_port_core_name(const char *name) { g_fin.hold = name && !strcmp(name, "PokeDaisy"); }
 void diatom_port_ds_touch(bool ds, diatom_rect bottom, diatom_rect cover)
 {
 	g_ds = ds;
@@ -3325,6 +3466,19 @@ bool diatom_port_pointer(int16_t *x, int16_t *y)
 #else
 bool diatom_port_pointer(int16_t *x, int16_t *y) { (void)x; (void)y; return false; }
 #endif
+
+/* Called as a game starts to load: the codec is asked for here. NULL: it
+ * didn't load. */
+void diatom_port_core_name(const char *name)
+{
+#ifdef DIATOM_PORT_ZERO40
+	/* Not in a DS game (TortOS gesture_read), a pinch is the launcher's: the
+	 * first finger waits for a second. */
+	g_fin.hold = name && !strcmp(name, "PokeDaisy");
+#endif
+	if (name) (void)audio_wake();
+	else      audio_rest();
+}
 void diatom_port_stylus(bool down) { (void)down; }
 
 /* No microphone on this port (diatom_port.h). */
