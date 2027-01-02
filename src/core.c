@@ -110,6 +110,7 @@ bool diatom_core_open(diatom_core *c, const char *path)
 	*(void **)&c->cheat_set   = dlsym(c->handle, "retro_cheat_set");
 	*(void **)&c->cheat_failed = dlsym(c->handle, "retro_cheat_failed");
 	*(void **)&c->text_box    = dlsym(c->handle, "retro_text_box");
+	*(void **)&c->has_states  = dlsym(c->handle, "retro_has_states");
 
 	return true;
 }
