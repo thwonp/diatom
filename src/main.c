@@ -3660,7 +3660,8 @@ int main(int argc, char **argv)
 
 				if (fill_parse(m.dfill, &f)) set_fill(f);
 			}
-			run_session(&sn);   /* its own ERROR/EXIT is the report */
+			if (run_session(&sn) == 4)   /* its own ERROR/EXIT is the report */
+				diatom_port_core_name(NULL);   /* nothing loaded after all */
 
 			/* The options the launcher sent were for THAT game. Cores are
 			 * resident and several systems share one, so a value left

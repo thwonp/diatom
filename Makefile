@@ -498,7 +498,7 @@ check-outgate: $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700
 	@./$(BUILD)/outgate-test-brick
 	@./$(BUILD)/outgate-test-h700
 
-OUTGATE_brick = /^\#define CODEC_PCM/p; /^static bool audio_open(/,/^}/p; /^bool diatom_port_audio_set/,/^}/p; /^void diatom_port_audio_get/,/^}/p
+OUTGATE_brick = /^\#define CODEC_PCM/p; /^static bool on_codec(/p; /^static bool audio_open(/,/^}/p; /^static bool audio_switch(/,/^}/p; /^bool diatom_port_audio_set/,/^}/p; /^void diatom_port_audio_get/,/^}/p
 OUTGATE_h700  = /^static SDL_AudioDeviceID audio_open_id/,/^}/p; /^static bool audio_open(/,/^}/p
 $(BUILD)/outgate-test-brick $(BUILD)/outgate-test-h700: $(BUILD)/outgate-test-%: test/outgate_test.c port/%.c port/outgate.h
 	@mkdir -p $(BUILD)/outgate-$*
